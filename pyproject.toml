@@ -1,0 +1,31 @@
+[project]
+name = "har-replay"
+version = "0.1.0"
+description = "A tool to replay HLS or DASH streams from HAR files"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.105.0",
+    "uvicorn>=0.23.0",
+    "pydantic>=2.0.0",
+    "python-dateutil>=2.8.2",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[project.scripts]
+har-replay = "main:main"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "pytest-cov>=4.0.0",
+    "black>=23.0.0",
+    "isort>=5.12.0",
+    "httpx>=0.24.0",
+]

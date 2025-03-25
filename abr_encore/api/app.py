@@ -1,0 +1,165 @@
+import os
+from typing import Any, Dict, Optional
+
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+
+from ..handlers.stream_handler import StreamHandler
+from .models import HarFileInfo, ReplayModeEnum, StreamStatus
+
+
+def create_app(har_file_path: str, mode: str = "time") -> FastAPI:
+    """Create the FastAPI application with pre-initialized handler.
+
+    Args:
+        har_file_path: Path to the HAR file
+        mode: Replay mode (time or next)
+
+    Returns:
+        FastAPI application
+    """
+    # Create the FastAPI app
+    app = FastAPI(
+        title="HAR Replay",
+        description="A tool to replay HLS or DASH streams from HAR files",
+        version="0.1.0",
+    )
+
+    # Initialize the stream handler
+    try:
+        stream_handler = StreamHandler(har_file_path)
+        stream_handler.set_replay_mode(mode)
+    except Exception as e:
+        # This will be shown at startup
+        print(f"Error initializing stream handler: {str(e)}")
+        raise
+
+    @app.get("/api/info", response_model=HarFileInfo)
+    async def get_stream_info():
+        """Get information about the loaded stream."""
+        return stream_handler.get_stream_info()
+
+    @app.get("/api/status", response_model=StreamStatus)
+    async def get_stream_status():
+        """Get the current status of the stream replay."""
+        return stream_handler.get_stream_status()
+
+    @app.post("/api/mode/{mode}")
+    async def set_replay_mode(mode: ReplayModeEnum):
+        """Set the replay mode."""
+        stream_handler.set_replay_mode(mode)
+        return {"mode": mode, "status": "mode updated"}
+
+    @app.post("/api/restart")
+    async def restart_stream():
+        """Reset the stream to its initial state."""
+        stream_handler.restart()
+        return {"status": "Stream restarted"}
+
+    @app.get("/stream.mpd")
+    async def get_dash_manifest():
+        """Get the next DASH manifest."""
+        # Validate that this is a DASH stream
+        stream_info = stream_handler.get_stream_info()
+        if "dash" not in stream_info["stream_type"]:
+            raise HTTPException(
+                status_code=400,
+                detail="This HAR file does not contain a DASH stream",
+            )
+        return await stream_handler.get_next_manifest()
+
+    @app.get("/stream.m3u8")
+    async def get_hls_manifest():
+        """Get the next HLS manifest."""
+        # Validate that this is an HLS stream
+        stream_info = stream_handler.get_stream_info()
+        if "hls" not in stream_info["stream_type"]:
+            raise HTTPException(
+                status_code=400,
+                detail="This HAR file does not contain an HLS stream",
+            )
+        return await stream_handler.get_next_manifest()
+
+    @app.get("/{path:path}")
+    async def handle_stream_request(request: Request, path: str):
+        """Handle any stream request."""
+        return await stream_handler.handle_request(request)
+
+    return app
+
+
+def run_server(
+    har_file_path: str, host: str = "0.0.0.0", port: int = 8000, mode: str = "time"
+):
+    """Run the server with the specified HAR file.
+
+    Args:
+        har_file_path: Path to the HAR file
+        host: Host to run the server on
+        port: Port to run the server on
+        mode: Replay mode (time or next)
+    """
+    import uvicorn
+
+    # Ensure the HAR file exists
+    if not os.path.exists(har_file_path):
+        raise FileNotFoundError(f"HAR file not found: {har_file_path}")
+
+    # Print some information
+    print(f"Loading HAR file: {har_file_path}")
+    print(f"Replay mode: {mode}")
+
+    # Create the app
+    app = create_app(har_file_path, mode)
+
+    # Run the server
+    print(f"Starting server on http://{host}:{port}")
+
+    # Detect stream type and print the appropriate URL
+    stream_info = StreamHandler(har_file_path).get_stream_info()
+    print("Original stream:", stream_info.get("manifest_url"))
+    print("Manifest entries:", stream_info.get("manifest_count"))
+    if "dash" in stream_info["stream_type"]:
+        print(f"DASH stream to replay: http://{host}:{port}/stream.mpd")
+    elif "hls" in stream_info["stream_type"]:
+        print(f"HLS stream to replay: http://{host}:{port}/stream.m3u8")
+
+    # Run the server
+    uvicorn.run(app, host=host, port=port)
+
+
+def main():
+    """Run the application with default settings for backward compatibility.
+
+    Note: This function is kept for backward compatibility.
+    For new code, use run_server() with explicit arguments.
+    """
+    import sys
+
+    if len(sys.argv) > 1:
+        print("Warning: Command-line arguments are ignored in this mode.")
+        print("For command-line usage, run 'python main.py' instead.")
+
+    # Use a default HAR file if available
+    sample_dir = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "samples"
+    )
+    har_files = (
+        [f for f in os.listdir(sample_dir) if f.endswith(".har")]
+        if os.path.exists(sample_dir)
+        else []
+    )
+
+    if har_files:
+        default_har = os.path.join(sample_dir, har_files[0])
+        print(f"Using default HAR file: {default_har}")
+        run_server(default_har)
+    else:
+        print(
+            "Error: No default HAR file found. Please specify a HAR file using the CLI."
+        )
+        print("Usage: python main.py <har_file>")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

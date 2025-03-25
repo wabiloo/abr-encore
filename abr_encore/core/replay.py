@@ -1,0 +1,203 @@
+import mimetypes
+from datetime import datetime
+from typing import Dict, List, Optional, Tuple
+
+from dateutil.parser import parse as parse_date
+
+from ..utils.url_utils import get_path_from_url
+from .models import HarEntry
+from .parser import HarParser
+
+
+class ReplayMode:
+    NEXT = "next"
+    TIME = "time"
+
+
+class StreamReplay:
+    def __init__(self, har_parser: HarParser):
+        """Initialize the stream replay with a HAR parser.
+
+        Args:
+            har_parser: The HAR parser instance
+        """
+        self.parser = har_parser
+        self.current_manifest_index = 0
+        self.start_time: Optional[datetime] = None
+        self.mode = ReplayMode.TIME
+
+        # Get all manifest entries and sort by timestamp
+        self.manifest_entries = sorted(
+            self.parser.get_manifest_entries(), key=lambda e: e.startedDateTime
+        )
+
+    def reset(self):
+        """Reset the stream state."""
+        self.start_time = None
+        self.current_manifest_index = 0
+
+    def set_mode(self, mode: str) -> None:
+        """Set the replay mode.
+
+        Args:
+            mode: The replay mode (next or time)
+        """
+        if mode in [ReplayMode.NEXT, ReplayMode.TIME]:
+            self.mode = mode
+        else:
+            raise ValueError(f"Invalid mode: {mode}. Must be 'next' or 'time'")
+
+    def get_initial_manifest(self) -> Tuple[Optional[str], Dict[str, str]]:
+        """Get the initial manifest content and its headers.
+
+        Returns:
+            Tuple of (content, headers)
+        """
+        if not self.manifest_entries:
+            return None, {}
+
+        # Set the start time
+        self.start_time = datetime.now()
+        self.current_manifest_index = 0
+
+        # Get content and headers
+        entry = self.manifest_entries[0]
+        content = self.parser.decode_response_content(entry)
+        headers = self._extract_headers(entry)
+
+        # Add tracking headers
+        headers["X-Manifest-Index"] = "0"
+        headers["X-Original-Time"] = entry.startedDateTime.isoformat()
+
+        return content, headers
+
+    def get_next_manifest(
+        self, request_time: datetime
+    ) -> Tuple[Optional[str], Dict[str, str], int]:
+        """Get the next manifest based on the current mode.
+
+        Args:
+            request_time: The current request time
+
+        Returns:
+            Tuple of (content, headers, status_code)
+        """
+        if not self.manifest_entries:
+            return None, {}, 404
+
+        next_index = self.current_manifest_index
+
+        if self.mode == ReplayMode.NEXT:
+            # Check if we've reached the last entry
+            if self.current_manifest_index >= len(self.manifest_entries) - 1:
+                return None, {}, 410
+            # Move to the next manifest
+            next_index = self.current_manifest_index + 1
+        elif self.mode == ReplayMode.TIME:
+            # Find the next manifest based on time delta
+            if not self.start_time or not self.parser.stream_type.first_timestamp:
+                return None, {}, 500
+
+            current_delta_ms = (request_time - self.start_time).total_seconds() * 1000
+
+            # Find the next manifest that matches our time delta
+            for i, entry in enumerate(
+                self.manifest_entries[self.current_manifest_index :],
+                self.current_manifest_index,
+            ):
+                entry_time_delta = (
+                    entry.startedDateTime - self.parser.stream_type.first_timestamp
+                ).total_seconds() * 1000
+                if entry_time_delta >= current_delta_ms:
+                    next_index = i
+                    break
+            else:
+                # If no matching manifest found and we're past the last entry's time,
+                # return 410 Gone
+                last_entry = self.manifest_entries[-1]
+                last_entry_delta = (
+                    last_entry.startedDateTime - self.parser.stream_type.first_timestamp
+                ).total_seconds() * 1000
+                if current_delta_ms > last_entry_delta:
+                    return None, {}, 410
+                # Otherwise, use the last entry
+                next_index = len(self.manifest_entries) - 1
+
+        # Update the current index
+        self.current_manifest_index = next_index
+        entry = self.manifest_entries[next_index]
+
+        # Get content and headers
+        content = self.parser.decode_response_content(entry)
+        headers = self._extract_headers(entry)
+
+        # Add tracking headers
+        headers["X-Manifest-Index"] = str(next_index)
+        headers["X-Original-Time"] = entry.startedDateTime.isoformat()
+
+        return content, headers, entry.response.status
+
+    def get_next_response(
+        self, request_url: str, request_time: datetime
+    ) -> Tuple[Optional[str], Dict[str, str], int]:
+        """Get the next response based on the current mode.
+
+        Args:
+            request_url: The URL of the current request
+            request_time: The time of the current request
+
+        Returns:
+            Tuple of (content, headers, status_code)
+        """
+        next_entry: Optional[HarEntry] = None
+
+        # Check if this is a manifest request
+        is_manifest = self._is_manifest_url(request_url)
+
+        if is_manifest:
+            content, headers, status_code = self.get_next_manifest(request_time)
+            return content, headers, status_code
+
+        # For non-manifest requests, find a direct match
+        next_entry = self.parser.get_entry_by_url(request_url)
+        if not next_entry:
+            return None, {}, 404
+
+        # Get content and headers
+        content = self.parser.decode_response_content(next_entry)
+        headers = self._extract_headers(next_entry)
+
+        # Add tracking headers
+        headers["X-Original-Time"] = next_entry.startedDateTime.isoformat()
+
+        return content, headers, next_entry.response.status
+
+    def _is_manifest_url(self, url: str) -> bool:
+        """Check if the URL is for a manifest file."""
+        path = get_path_from_url(url)
+        return (
+            path.endswith(".m3u8")
+            or path.endswith(".mpd")
+            or self._get_content_type_from_url(url)
+            in [
+                "application/x-mpegurl",
+                "application/vnd.apple.mpegurl",
+                "application/dash+xml",
+            ]
+        )
+
+    def _get_content_type_from_url(self, url: str) -> Optional[str]:
+        """Guess the content type from the URL."""
+        path = get_path_from_url(url)
+        content_type, _ = mimetypes.guess_type(path)
+        return content_type
+
+    def _extract_headers(self, entry: HarEntry) -> Dict[str, str]:
+        """Extract response headers from the entry."""
+        headers = {}
+        for header in entry.response.headers:
+            # Skip certain headers that should be managed by the server
+            if header.name.lower() not in ["transfer-encoding", "connection"]:
+                headers[header.name] = header.value
+
+        return headers
