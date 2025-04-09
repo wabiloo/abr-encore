@@ -47,13 +47,25 @@ class StreamReplay:
         else:
             raise ValueError(f"Invalid mode: {mode}. Must be 'next' or 'time'")
 
-    def set_next_index(self, index: int) -> None:
-        """Set the next index.
+    def set_cursor(self, index: int) -> None:
+        """Set the cursor to a specific index.
 
         Args:
-            index: The next index
+            index: The index to set the cursor to
         """
         self.current_manifest_index = index - 1
+
+    def move_cursor_forward(self, delta: int) -> int:
+        """Move the cursor forward by a given number of entries.
+
+        Args:
+            delta: The number of entries to move forward
+
+        Returns:
+            The new index
+        """
+        self.current_manifest_index += delta
+        return self.current_manifest_index
 
     def get_initial_manifest(self) -> Tuple[Optional[str], Dict[str, str]]:
         """Get the initial manifest content and its headers.
@@ -74,9 +86,9 @@ class StreamReplay:
         headers = self._extract_headers(entry)
 
         # Add tracking headers
-        headers["X-Archive-Index"] = "0"
-        headers["X-Archive-ID"] = entry.id
-        headers["X-Original-Time"] = entry.startedDateTime.isoformat()
+        headers["X-Encore-Index"] = "0"
+        headers["X-Encore-ID"] = entry.id
+        headers["X-Encore-Original-Time"] = entry.startedDateTime.isoformat()
 
         return content, headers
 
@@ -141,9 +153,9 @@ class StreamReplay:
         headers = self._extract_headers(entry)
 
         # Add tracking headers
-        headers["X-Archive-Index"] = str(next_index)
-        headers["X-Archive-ID"] = entry.id
-        headers["X-Original-Time"] = entry.startedDateTime.isoformat()
+        headers["X-Encore-Index"] = str(next_index)
+        headers["X-Encore-ID"] = entry.id
+        headers["X-Encore-Original-Time"] = entry.startedDateTime.isoformat()
 
         return content, headers, entry.response.status
 
@@ -178,9 +190,9 @@ class StreamReplay:
         headers = self._extract_headers(entry)
 
         # Add tracking headers
-        headers["X-Archive-ID"] = entry.id
-        headers["X-Archive-Index"] = str(entry.index)
-        headers["X-Original-Time"] = entry.startedDateTime.isoformat()
+        headers["X-Encore-ID"] = entry.id
+        headers["X-Encore-Index"] = str(entry.index)
+        headers["X-Encore-Original-Time"] = entry.startedDateTime.isoformat()
 
         return content, headers, entry.response.status
 

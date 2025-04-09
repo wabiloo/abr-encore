@@ -56,11 +56,45 @@ def create_app(har_file_path: str, mode: str = "time") -> FastAPI:
         stream_handler.restart()
         return {"status": "Stream restarted"}
 
-    @app.post("/api/jump/{id}")
-    async def jump_to_entry(id: str):
-        """Jump to an entry by its ID."""
-        index = await stream_handler.jump_to_entry(id)
-        return {"status": f"Stream jumped to index {index}"}
+    @app.post("/api/goto")
+    async def jump_to_entry(
+        plus: Optional[int] = None,
+        id: Optional[str] = None,
+        index: Optional[int] = None,
+        time: Optional[str] = None,
+    ):
+        """Jump to a specific entry in the stream.
+
+        Args:
+            plus: Number of entries to jump forward
+            id: Entry ID to jump to
+            index: Entry index to jump to
+            time: Datetime string in one of these formats:
+                 - ISO8601 format (e.g., "2023-01-01T12:00:00.000Z")
+                 - RFC 2822 format (e.g., "Tue, 08 Apr 2025 18:52:05 GMT")
+                 - Simple time format (e.g., "18:52:05" or "18:52:05.671") - finds entry with closest time regardless of date, in UTC
+        """
+        if id is not None:
+            result_index = await stream_handler.jump_to_entry_with_id(id)
+            return {
+                "status": f"Stream jumped to entry with ID {id} (index {result_index})"
+            }
+        elif plus is not None:
+            result_index = await stream_handler.jump_to_entry_with_plus(plus)
+            return {"status": f"Stream jumped to index {result_index}"}
+        elif index is not None:
+            result_index = await stream_handler.jump_to_entry_with_index(index)
+            return {"status": f"Stream jumped to index {result_index}"}
+        elif time is not None:
+            result_index = await stream_handler.jump_to_entry_with_time(time)
+            return {
+                "status": f"Stream jumped to time {time} UTC (index {result_index})"
+            }
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="One of 'id', 'index', or 'time' query parameters must be provided",
+            )
 
     @app.post("/api/load")
     async def load_har_file(url: str, filename: Optional[str] = None):

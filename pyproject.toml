@@ -10,6 +10,9 @@ dependencies = [
     "pydantic>=2.0.0",
     "python-dateutil>=2.8.2",
     "aiohttp>=3.11.14",
+    "click>=8.0.0",
+    "requests>=2.31.0",
+    "loguru>=0.7.3",
 ]
 
 [build-system]
@@ -24,6 +27,7 @@ testpaths = ["tests"]
 
 [project.scripts]
 abr-encore = "main:main"
+encore = "abr_encore.cli.encore:cli"
 
 [project.optional-dependencies]
 dev = [

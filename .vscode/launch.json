@@ -2,12 +2,20 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "ABR Encore: from HAR",
+            "name": "Server: from HAR",
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/main.py",
             "console": "integratedTerminal",
             "args": "${input:args}"
+        },
+        {
+            "name": "CLI: encore",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "abr_encore.cli.encore",
+            "console": "integratedTerminal",
+            "args": "${input:cliArgs}"
         }
     ],
     "inputs": [
@@ -22,5 +30,16 @@
                 "placeholder": "the command line args"
             }
         },
+        {
+            "id": "cliArgs",
+            "type": "command",
+            "command": "memento.promptString",
+            "args": {
+                "id": "cliArgs",
+                "description": "encore CLI command and arguments",
+                "default": "start samples/telus-dash.har --mode next",
+                "placeholder": "encore command and args"
+            }
+        }
     ]
 }

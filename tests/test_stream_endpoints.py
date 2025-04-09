@@ -187,6 +187,88 @@ class TestStreamEndpoints(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["mode"], "next")
 
+    def test_jump_to_entry_with_iso_time(self):
+        """Test jumping to an entry with ISO8601 datetime."""
+        # First get the initial manifest
+        response = self.client.get("/stream.m3u8")
+        self.assertEqual(response.status_code, 200)
+
+        # Jump to a specific time (the second entry in our test data)
+        response = self.client.post(
+            "/api/goto", params={"time": "2023-01-01T00:00:10.000Z"}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Stream jumped to time", response.json()["status"])
+
+        # Get the manifest, should be the second one
+        response = self.client.get("/stream.m3u8")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("segment2.ts", response.text)
+
+        # Test with an invalid time format
+        response = self.client.post("/api/goto", params={"time": "invalid-time-format"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Invalid datetime format", response.json()["detail"])
+
+    def test_jump_to_entry_with_rfc2822_time(self):
+        """Test jumping to an entry with RFC 2822 datetime format."""
+        # First restart the stream and get the initial manifest
+        response = self.client.post("/api/restart")
+        self.assertEqual(response.status_code, 200)
+
+        response = self.client.get("/stream.m3u8")
+        self.assertEqual(response.status_code, 200)
+
+        # Jump to a specific time using RFC 2822 format (should match the second entry)
+        response = self.client.post(
+            "/api/goto", params={"time": "Mon, 01 Jan 2023 00:00:10 GMT"}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Stream jumped to time", response.json()["status"])
+
+        # Get the manifest, should be the second one
+        response = self.client.get("/stream.m3u8")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("segment2.ts", response.text)
+
+    def test_jump_to_entry_with_simple_time(self):
+        """Test jumping to an entry with simple time format (HH:MM:SS)."""
+        # First restart the stream and get the initial manifest
+        response = self.client.post("/api/restart")
+        self.assertEqual(response.status_code, 200)
+
+        response = self.client.get("/stream.m3u8")
+        self.assertEqual(response.status_code, 200)
+
+        # Jump to a specific time using simple time format (should match the second entry)
+        # The second entry in our test data has startedDateTime "2023-01-01T00:00:10.000Z"
+        response = self.client.post("/api/goto", params={"time": "00:00:10"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Stream jumped to time", response.json()["status"])
+
+        # Get the manifest, should be the second one
+        response = self.client.get("/stream.m3u8")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("segment2.ts", response.text)
+
+        # Test with milliseconds
+        response = self.client.post("/api/restart")
+        self.assertEqual(response.status_code, 200)
+
+        response = self.client.post("/api/goto", params={"time": "00:00:10.000"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Stream jumped to time", response.json()["status"])
+
+        # Get the manifest, should be the second one
+        response = self.client.get("/stream.m3u8")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("segment2.ts", response.text)
+
+        # Test with an invalid time format
+        response = self.client.post("/api/goto", params={"time": "25:70:99"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Invalid datetime format", response.json()["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()
