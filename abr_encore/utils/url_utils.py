@@ -1,5 +1,10 @@
-from urllib.parse import urlparse, parse_qs, urljoin
-from typing import Optional, Dict
+import os
+import tempfile
+from typing import Dict, Optional
+from urllib.parse import parse_qs, urljoin, urlparse
+
+import aiohttp
+from fastapi import HTTPException
 
 
 def get_path_from_url(url: str) -> str:
@@ -26,7 +31,7 @@ def get_query_params(url: str) -> Dict[str, str]:
     """
     parsed = urlparse(url)
     query_params = parse_qs(parsed.query)
-    
+
     # Convert lists to single values
     return {k: v[0] if v else "" for k, v in query_params.items()}
 
@@ -67,4 +72,50 @@ def resolve_relative_url(base_url: str, relative_url: str) -> str:
     Returns:
         The absolute URL
     """
-    return urljoin(base_url, relative_url) 
+    return urljoin(base_url, relative_url)
+
+
+async def download_file(url: str, filename: Optional[str] = None) -> str:
+    """Download a file from a URL and save it to a temporary location.
+
+    Args:
+        url: The URL to download from
+        filename: Optional filename to use (if not provided, will be extracted from URL)
+
+    Returns:
+        Path to the downloaded file
+
+    Raises:
+        HTTPException: If the download fails
+    """
+    async with aiohttp.ClientSession() as session:
+        async with session.get(url) as response:
+            if response.status != 200:
+                raise HTTPException(
+                    status_code=response.status,
+                    detail=f"Failed to download file from {url}",
+                )
+
+            # Get filename from URL if not provided
+            if not filename:
+                content_disposition = response.headers.get("content-disposition", "")
+                if "filename=" in content_disposition:
+                    filename = content_disposition.split("filename=")[1].strip('"')
+                else:
+                    filename = os.path.basename(urlparse(url).path)
+                    if not filename:
+                        filename = "downloaded_file.har"
+
+            # Create a temporary file
+            temp_dir = tempfile.gettempdir()
+            file_path = os.path.join(temp_dir, filename)
+
+            # Save the file
+            with open(file_path, "wb") as f:
+                while True:
+                    chunk = await response.content.read(8192)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+
+            return file_path

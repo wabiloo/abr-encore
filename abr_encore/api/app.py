@@ -1,9 +1,10 @@
 import os
-from typing import Any, Dict, Optional
+from typing import Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request
 
 from ..handlers.stream_handler import StreamHandler
+from ..utils.url_utils import download_file
 from .models import HarFileInfo, ReplayModeEnum, StreamStatus
 
 
@@ -54,6 +55,44 @@ def create_app(har_file_path: str, mode: str = "time") -> FastAPI:
         """Reset the stream to its initial state."""
         stream_handler.restart()
         return {"status": "Stream restarted"}
+
+    @app.post("/api/jump/{id}")
+    async def jump_to_entry(id: str):
+        """Jump to an entry by its ID."""
+        index = await stream_handler.jump_to_entry(id)
+        return {"status": f"Stream jumped to index {index}"}
+
+    @app.post("/api/load")
+    async def load_har_file(url: str, filename: Optional[str] = None):
+        """Load a new HAR file from a URL.
+
+        Args:
+            url: URL of the HAR file to download
+            filename: Optional filename to use for the downloaded file
+        """
+        try:
+            # Download the HAR file
+            file_path = await download_file(url, filename)
+
+            # Create a new stream handler with the downloaded file
+            new_handler = StreamHandler(file_path)
+            new_handler.set_replay_mode(stream_handler.stream_replay.mode)
+
+            # Replace the old handler with the new one
+            stream_handler = new_handler
+
+            # Restart the stream
+            stream_handler.restart()
+
+            return {
+                "status": "success",
+                "message": "HAR file loaded successfully",
+                "file_path": file_path,
+            }
+        except Exception as e:
+            raise HTTPException(
+                status_code=500, detail=f"Failed to load HAR file: {str(e)}"
+            )
 
     @app.get("/stream.mpd")
     async def get_dash_manifest():

@@ -3,6 +3,8 @@ from typing import Any, Dict, Optional, Tuple
 
 from fastapi import HTTPException, Request, Response
 
+from abr_encore.core.models import HarEntry
+
 from ..core.parser import HarParser
 from ..core.replay import ReplayMode, StreamReplay
 from ..utils.url_utils import get_path_from_url
@@ -63,6 +65,18 @@ class StreamHandler:
         # Log the manifest index
         print(f"Manifest index: {self.stream_replay.current_manifest_index}")
         return response
+
+    async def jump_to_entry(self, id: str) -> None:
+        """Jump to an entry by its ID.
+
+        Args:
+            id: The ID of the entry
+        """
+        index = self.find_entry_index_by_id(id)
+        if index is None:
+            raise HTTPException(status_code=404, detail="Entry not found")
+        self.stream_replay.set_next_index(index)
+        return index
 
     async def handle_request(self, request: Request) -> Response:
         """Handle an incoming request.
@@ -161,3 +175,18 @@ class StreamHandler:
             "is_active": self.has_started,
             "manifest_index": self.stream_replay.current_manifest_index,
         }
+
+    def find_entry_index_by_id(self, id: str) -> Optional[int]:
+        """Find an entry by its ID.
+
+        Args:
+            id: The ID of the entry
+        """
+        return next(
+            (
+                index
+                for index, entry in enumerate(self.har_parser.entries)
+                if entry.id == id
+            ),
+            None,
+        )

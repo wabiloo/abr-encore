@@ -47,6 +47,14 @@ class StreamReplay:
         else:
             raise ValueError(f"Invalid mode: {mode}. Must be 'next' or 'time'")
 
+    def set_next_index(self, index: int) -> None:
+        """Set the next index.
+
+        Args:
+            index: The next index
+        """
+        self.current_manifest_index = index - 1
+
     def get_initial_manifest(self) -> Tuple[Optional[str], Dict[str, str]]:
         """Get the initial manifest content and its headers.
 
@@ -66,7 +74,8 @@ class StreamReplay:
         headers = self._extract_headers(entry)
 
         # Add tracking headers
-        headers["X-Manifest-Index"] = "0"
+        headers["X-Archive-Index"] = "0"
+        headers["X-Archive-ID"] = entry.id
         headers["X-Original-Time"] = entry.startedDateTime.isoformat()
 
         return content, headers
@@ -132,7 +141,8 @@ class StreamReplay:
         headers = self._extract_headers(entry)
 
         # Add tracking headers
-        headers["X-Manifest-Index"] = str(next_index)
+        headers["X-Archive-Index"] = str(next_index)
+        headers["X-Archive-ID"] = entry.id
         headers["X-Original-Time"] = entry.startedDateTime.isoformat()
 
         return content, headers, entry.response.status
@@ -149,7 +159,7 @@ class StreamReplay:
         Returns:
             Tuple of (content, headers, status_code)
         """
-        next_entry: Optional[HarEntry] = None
+        entry: Optional[HarEntry] = None
 
         # Check if this is a manifest request
         is_manifest = self._is_manifest_url(request_url)
@@ -159,18 +169,20 @@ class StreamReplay:
             return content, headers, status_code
 
         # For non-manifest requests, find a direct match
-        next_entry = self.parser.get_entry_by_url(request_url)
-        if not next_entry:
+        entry = self.parser.get_entry_by_url(request_url)
+        if not entry:
             return None, {}, 404
 
         # Get content and headers
-        content = self.parser.decode_response_content(next_entry)
-        headers = self._extract_headers(next_entry)
+        content = self.parser.decode_response_content(entry)
+        headers = self._extract_headers(entry)
 
         # Add tracking headers
-        headers["X-Original-Time"] = next_entry.startedDateTime.isoformat()
+        headers["X-Archive-ID"] = entry.id
+        headers["X-Archive-Index"] = str(entry.index)
+        headers["X-Original-Time"] = entry.startedDateTime.isoformat()
 
-        return content, headers, next_entry.response.status
+        return content, headers, entry.response.status
 
     def _is_manifest_url(self, url: str) -> bool:
         """Check if the URL is for a manifest file."""

@@ -1,6 +1,7 @@
-from typing import List, Dict, Any, Optional
-from pydantic import BaseModel, Field
 from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel, Field
 
 
 class HarCookie(BaseModel):
@@ -63,6 +64,7 @@ class HarResponse(BaseModel):
 class HarEntry(BaseModel):
     startedDateTime: datetime
     time: float
+    id: str = Field(alias="_id")
     request: HarRequest
     response: HarResponse
     cache: Dict[str, Any] = Field(default_factory=dict)
@@ -87,4 +89,4 @@ class StreamType(BaseModel):
     is_hls: bool = False
     is_dash: bool = False
     manifest_url: Optional[str] = None
-    first_timestamp: Optional[datetime] = None 
+    first_timestamp: Optional[datetime] = None

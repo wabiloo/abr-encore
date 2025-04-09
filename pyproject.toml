@@ -1,5 +1,5 @@
 [project]
-name = "har-replay"
+name = "abr-encore"
 version = "0.1.0"
 description = "A tool to replay HLS or DASH streams from HAR files"
 readme = "README.md"
@@ -9,17 +9,21 @@ dependencies = [
     "uvicorn>=0.23.0",
     "pydantic>=2.0.0",
     "python-dateutil>=2.8.2",
+    "aiohttp>=3.11.14",
 ]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build.targets.wheel]
+packages = ["abr_encore"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
 [project.scripts]
-har-replay = "main:main"
+abr-encore = "main:main"
 
 [project.optional-dependencies]
 dev = [

@@ -1,6 +1,7 @@
-from pydantic import BaseModel, Field
-from typing import Optional, List, Dict
 from enum import Enum
+from typing import Optional
+
+from pydantic import BaseModel, Field
 
 
 class ReplayModeEnum(str, Enum):
@@ -23,4 +24,4 @@ class StreamStatus(BaseModel):
     mode: ReplayModeEnum
     current_manifest: Optional[str] = None
     started_at: Optional[str] = None
-    is_active: bool = False 
+    is_active: bool = False
