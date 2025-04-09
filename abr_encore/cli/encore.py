@@ -130,11 +130,30 @@ run_server("{har_file}", "{host}", {port}, "{mode}")
     if process.poll() is None:
         save_state(process.pid, host, port, har_file)
         click.echo(f"Server started at {host}:{port} (pid {process.pid})")
+        click.echo("To stop the server, run `encore stop`")
         click.echo(f"Logs available at: {LOG_FILE}")
     else:
         click.echo(
             click.style("Failed to start server. Check the logs for details.", fg="red")
         )
+
+    # Show some key information about the archive
+    info_data = make_api_request(
+        "get", "api/info", error_prefix="Failed to get stream info"
+    )
+    if not info_data:
+        raise click.ClickException("Failed to get stream info")
+
+    click.secho(f"Original stream: {info_data['manifest_url']}", dim=True)
+    click.secho(f"Manifest entries: {info_data['manifest_count']}", dim=True)
+    click.secho(
+        "You can now start the stream replay by fetching the manifest from the server.",
+        fg="white",
+    )
+    if info_data["stream_type"] == "hls":
+        click.secho(f"http://{host}:{port}/stream.m3u8", fg="white")
+    elif info_data["stream_type"] == "dash":
+        click.secho(f"http://{host}:{port}/stream.mpd", fg="white")
 
 
 @cli.command()

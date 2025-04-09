@@ -2,6 +2,7 @@ import os
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request
+from loguru import logger
 
 from ..handlers.stream_handler import StreamHandler
 from ..utils.url_utils import download_file
@@ -178,23 +179,23 @@ def run_server(
         raise FileNotFoundError(f"HAR file not found: {har_file_path}")
 
     # Print some information
-    print(f"Loading HAR file: {har_file_path}")
-    print(f"Replay mode: {mode}")
+    logger.info(f"Loading HAR file: {har_file_path}")
+    logger.info(f"Replay mode: {mode}")
 
     # Create the app
     app = create_app(har_file_path, mode)
 
     # Run the server
-    print(f"Starting server on http://{host}:{port}")
+    logger.info(f"Starting server on http://{host}:{port}")
 
     # Detect stream type and print the appropriate URL
     stream_info = StreamHandler(har_file_path).get_stream_info()
-    print("Original stream:", stream_info.get("manifest_url"))
-    print("Manifest entries:", stream_info.get("manifest_count"))
+    logger.info(f"Original stream: {stream_info.get('manifest_url')}")
+    logger.info(f"Manifest entries: {stream_info.get('manifest_count')}")
     if "dash" in stream_info["stream_type"]:
-        print(f"DASH stream to replay: http://{host}:{port}/stream.mpd")
+        logger.info(f"DASH stream to replay: http://{host}:{port}/stream.mpd")
     elif "hls" in stream_info["stream_type"]:
-        print(f"HLS stream to replay: http://{host}:{port}/stream.m3u8")
+        logger.info(f"HLS stream to replay: http://{host}:{port}/stream.m3u8")
 
     # Run the server
     uvicorn.run(app, host=host, port=port)
