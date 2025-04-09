@@ -150,10 +150,30 @@ run_server("{har_file}", "{host}", {port}, "{mode}")
         "You can now start the stream replay by fetching the manifest from the server.",
         fg="white",
     )
+    click.secho(get_server_url(), fg="white")
+
+
+@cli.command()
+def url():
+    """Get the server URL."""
+    click.echo(get_server_url())
+
+
+def get_server_url():
+    """Get the server URL."""
+    state = load_state()
+
+    # Show some key information about the archive
+    info_data = make_api_request(
+        "get", "api/info", error_prefix="Failed to get stream info"
+    )
+    if not info_data:
+        raise click.ClickException("Failed to get stream info")
+
     if info_data["stream_type"] == "hls":
-        click.secho(f"http://{host}:{port}/stream.m3u8", fg="white")
+        return f"http://{state['host']}:{state['port']}/stream.m3u8"
     elif info_data["stream_type"] == "dash":
-        click.secho(f"http://{host}:{port}/stream.mpd", fg="white")
+        return f"http://{state['host']}:{state['port']}/stream.mpd"
 
 
 @cli.command()
