@@ -1,9 +1,10 @@
-import json
 import base64
-from typing import List, Optional, Tuple, Dict
-from datetime import datetime
+import json
 import re
-from .models import HarFile, HarEntry, StreamType
+from datetime import datetime
+from typing import Dict, List, Optional, Tuple
+
+from .models import HarEntry, HarFile, StreamType
 
 
 class HarParser:
@@ -22,7 +23,7 @@ class HarParser:
 
     def _load_har_file(self) -> None:
         """Load the HAR file and parse it into a structured object."""
-        with open(self.har_path, 'r', encoding='utf-8') as f:
+        with open(self.har_path, "r", encoding="utf-8") as f:
             har_json = json.load(f)
             self.har_data = HarFile.model_validate(har_json)
             self.entries = self.har_data.log.entries
@@ -32,14 +33,17 @@ class HarParser:
         for entry in self.entries:
             url = entry.request.url
             content_type = self._get_content_type(entry)
-            
+
             # Check for HLS manifest
-            if url.endswith(".m3u8") or content_type in ["application/x-mpegurl", "application/vnd.apple.mpegurl"]:
+            if url.endswith(".m3u8") or content_type in [
+                "application/x-mpegurl",
+                "application/vnd.apple.mpegurl",
+            ]:
                 self.stream_type.is_hls = True
                 self.stream_type.manifest_url = url
                 self.stream_type.first_timestamp = entry.startedDateTime
                 return
-                
+
             # Check for DASH manifest
             elif url.endswith(".mpd") or content_type == "application/dash+xml":
                 self.stream_type.is_dash = True
@@ -57,37 +61,51 @@ class HarParser:
     def get_manifest_entries(self) -> List[HarEntry]:
         """Get all entries related to manifest files."""
         manifest_entries = []
-        
+
         for entry in self.entries:
             url = entry.request.url
             content_type = self._get_content_type(entry)
-            
+
+            # skip HEAD and OPTIONS requests
+            if entry.request.method != "GET":
+                continue
+
             if self.stream_type.is_hls:
-                if url.endswith(".m3u8") or content_type in ["application/x-mpegurl", "application/vnd.apple.mpegurl"]:
+                if url.endswith(".m3u8") or content_type in [
+                    "application/x-mpegurl",
+                    "application/vnd.apple.mpegurl",
+                ]:
                     manifest_entries.append(entry)
             elif self.stream_type.is_dash:
                 if url.endswith(".mpd") or content_type == "application/dash+xml":
                     manifest_entries.append(entry)
-                    
+
         return manifest_entries
 
     def get_segment_entries(self) -> List[HarEntry]:
         """Get all entries related to media segments."""
         segment_entries = []
-        
+
         for entry in self.entries:
             url = entry.request.url
             content_type = self._get_content_type(entry)
-            
+
             if self.stream_type.is_hls:
-                if (url.endswith(".ts") or 
-                    content_type in ["video/mp2t", "audio/mp2t", "video/mp4", "audio/mp4"]):
+                if url.endswith(".ts") or content_type in [
+                    "video/mp2t",
+                    "audio/mp2t",
+                    "video/mp4",
+                    "audio/mp4",
+                ]:
                     segment_entries.append(entry)
             elif self.stream_type.is_dash:
-                if (url.endswith(".m4s") or url.endswith(".mp4") or 
-                    content_type in ["video/mp4", "audio/mp4"]):
+                if (
+                    url.endswith(".m4s")
+                    or url.endswith(".mp4")
+                    or content_type in ["video/mp4", "audio/mp4"]
+                ):
                     segment_entries.append(entry)
-                    
+
         return segment_entries
 
     def get_entry_by_url(self, url: str) -> Optional[HarEntry]:
@@ -101,20 +119,22 @@ class HarParser:
         """Get the entry closest to the relative time (from the first manifest)."""
         if not self.stream_type.first_timestamp:
             return None
-            
+
         manifest_entries = self.get_manifest_entries()
         if not manifest_entries:
             return None
-            
+
         # Sort entries by time
         sorted_entries = sorted(manifest_entries, key=lambda e: e.startedDateTime)
-        
+
         # Find the closest entry to the requested time
         for entry in sorted_entries:
-            entry_time_delta = (entry.startedDateTime - self.stream_type.first_timestamp).total_seconds() * 1000
+            entry_time_delta = (
+                entry.startedDateTime - self.stream_type.first_timestamp
+            ).total_seconds() * 1000
             if entry_time_delta >= relative_time_ms:
                 return entry
-                
+
         # If we get here, return the last entry
         return sorted_entries[-1] if sorted_entries else None
 
@@ -123,29 +143,35 @@ class HarParser:
         manifest_entries = self.get_manifest_entries()
         if not manifest_entries:
             return None
-            
+
         # Sort entries by time
         sorted_entries = sorted(manifest_entries, key=lambda e: e.startedDateTime)
-        
+
         # Find the reference entry and return the next one
         for i, entry in enumerate(sorted_entries):
-            if entry.request.url == reference_entry.request.url and i < len(sorted_entries) - 1:
+            if (
+                entry.request.url == reference_entry.request.url
+                and i < len(sorted_entries) - 1
+            ):
                 return sorted_entries[i + 1]
-                
+
         return None
 
     def decode_response_content(self, entry: HarEntry) -> Optional[str]:
         """Decode the response content from the entry."""
         if not entry.response.content.text:
             return None
-            
+
         content = entry.response.content.text
-        
+
         # Check if content is encoded
-        if entry.response.content.encoding and entry.response.content.encoding.lower() == "base64":
+        if (
+            entry.response.content.encoding
+            and entry.response.content.encoding.lower() == "base64"
+        ):
             try:
-                content = base64.b64decode(content).decode('utf-8')
+                content = base64.b64decode(content).decode("utf-8")
             except Exception:
                 return content
-                
-        return content 
+
+        return content
