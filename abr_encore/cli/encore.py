@@ -10,55 +10,16 @@ import click
 import requests
 from loguru import logger
 
-STATE_FILE = Path.home() / ".abr_encore" / "server_state.json"
-LOG_FILE = Path.home() / ".abr_encore" / "server_stdout.log"
+from ..utils.logging import LOG_FILE, configure_logger
 
-# Configure loguru
-# logger.remove()  # Remove default handler
+STATE_FILE = Path.home() / ".abr_encore" / "server_state.json"
+
+# Set up a basic initial logger - will be properly configured in the start command
 logger.add(
     sys.stderr,
     level="INFO",
     format="<green>{time:HH:mm:ss}</green> | <level>{level: <8}</level> | <level>{message}</level>",
 )
-
-
-def configure_logger(debug=False):
-    """Configure the logger with the appropriate format and level."""
-    logger.remove()  # Remove all handlers
-
-    # Add stderr handler with minimal format for console
-    logger.add(
-        sys.stderr,
-        level="DEBUG" if debug else "INFO",
-        format="<green>{time:HH:mm:ss}</green> | <level>{level: <8}</level> | <level>{message}</level>",
-    )
-
-    # Add file handler with appropriate format based on debug mode
-    if debug:
-        # Detailed format for debug mode
-        logger.add(
-            LOG_FILE,
-            level="DEBUG",
-            format="<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
-            rotation="10 MB",
-            retention="1 week",
-            enqueue=True,
-            backtrace=True,
-            diagnose=True,
-        )
-        logger.debug("Debug mode enabled, showing detailed logs")
-        logger.debug(f"Logging full details to {LOG_FILE}")
-
-    else:
-        # Simplified format for normal mode
-        logger.add(
-            LOG_FILE,
-            level="INFO",
-            format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <level>{message}</level>",
-            rotation="10 MB",
-            retention="1 week",
-            enqueue=True,
-        )
 
 
 def ensure_state_dir():

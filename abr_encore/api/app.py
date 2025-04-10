@@ -176,14 +176,24 @@ def run_server(
 
     import uvicorn
 
+    # Import from our centralized logging module
+    from ..utils.logging import setup_custom_levels
+
+    # Ensure custom levels are set up (should already be from CLI)
+    setup_custom_levels()
+
     # Configure uvicorn's logger to use loguru
     class InterceptHandler(logging.Handler):
         def emit(self, record):
-            # Get corresponding Loguru level if it exists
+            # Get original level
             try:
                 level = logger.level(record.levelname).name
             except ValueError:
                 level = record.levelno
+
+            # Use custom SERVER level for all uvicorn logs
+            if record.name.startswith("uvicorn"):
+                level = "SERVER"
 
             # Find caller from where originated the logged message
             frame, depth = logging.currentframe(), 2
