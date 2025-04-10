@@ -348,13 +348,11 @@ class StreamHandler:
         stream_type = "hls" if self.har_parser.stream_type.is_hls else "dash"
         current_manifest_url = None
 
-        if (
+        if self.stream_replay.manifest_entries and self.stream_replay.cursor < len(
             self.stream_replay.manifest_entries
-            and self.stream_replay.current_manifest_index
-            < len(self.stream_replay.manifest_entries)
         ):
             current_manifest_url = self.stream_replay.manifest_entries[
-                self.stream_replay.current_manifest_index
+                self.stream_replay.cursor
             ].request.url
 
         return {
@@ -366,7 +364,7 @@ class StreamHandler:
             if self.stream_replay.start_time
             else None,
             "is_active": self.has_started,
-            "manifest_index": self.stream_replay.current_manifest_index,
+            "manifest_index": self.stream_replay.cursor,
         }
 
     def find_entry_index_by_id(self, id: str) -> Optional[int]:

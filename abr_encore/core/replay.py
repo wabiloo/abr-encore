@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
 from dateutil.parser import parse as parse_date
+from loguru import logger
 
 from ..utils.url_utils import get_path_from_url
 from .models import HarEntry
@@ -22,7 +23,7 @@ class StreamReplay:
             har_parser: The HAR parser instance
         """
         self.parser = har_parser
-        self.current_manifest_index = 0
+        self.cursor = 0
         self.start_time: Optional[datetime] = None
         self.mode = ReplayMode.TIME
 
@@ -34,7 +35,7 @@ class StreamReplay:
     def reset(self):
         """Reset the stream state."""
         self.start_time = None
-        self.current_manifest_index = 0
+        self.cursor = 0
 
     def set_mode(self, mode: str) -> None:
         """Set the replay mode.
@@ -53,7 +54,8 @@ class StreamReplay:
         Args:
             index: The index to set the cursor to
         """
-        self.current_manifest_index = index - 1
+        self.cursor = index
+        logger.debug(f"Cursor set to index {index}")
 
     def move_cursor_forward(self, delta: int) -> int:
         """Move the cursor forward by a given number of entries.
@@ -64,8 +66,7 @@ class StreamReplay:
         Returns:
             The new index
         """
-        self.current_manifest_index += delta
-        return self.current_manifest_index
+        return self.set_cursor(self.cursor + delta)
 
     def get_initial_manifest(self) -> Tuple[Optional[str], Dict[str, str]]:
         """Get the initial manifest content and its headers.
@@ -78,7 +79,7 @@ class StreamReplay:
 
         # Set the start time
         self.start_time = datetime.now()
-        self.current_manifest_index = 0
+        self.cursor = 0
 
         # Get content and headers
         entry = self.manifest_entries[0]
@@ -106,14 +107,14 @@ class StreamReplay:
         if not self.manifest_entries:
             return None, {}, 404
 
-        next_index = self.current_manifest_index
+        next_index = self.cursor
 
         if self.mode == ReplayMode.NEXT:
             # Check if we've reached the last entry
-            if self.current_manifest_index >= len(self.manifest_entries) - 1:
+            if self.cursor >= len(self.manifest_entries) - 1:
                 return None, {}, 410
             # Move to the next manifest
-            next_index = self.current_manifest_index + 1
+            next_index = self.cursor + 1
         elif self.mode == ReplayMode.TIME:
             # Find the next manifest based on time delta
             if not self.start_time or not self.parser.stream_type.first_timestamp:
@@ -123,8 +124,8 @@ class StreamReplay:
 
             # Find the next manifest that matches our time delta
             for i, entry in enumerate(
-                self.manifest_entries[self.current_manifest_index :],
-                self.current_manifest_index,
+                self.manifest_entries[self.cursor :],
+                self.cursor,
             ):
                 entry_time_delta = (
                     entry.startedDateTime - self.parser.stream_type.first_timestamp
@@ -145,7 +146,7 @@ class StreamReplay:
                 next_index = len(self.manifest_entries) - 1
 
         # Update the current index
-        self.current_manifest_index = next_index
+        self.cursor = next_index
         entry = self.manifest_entries[next_index]
 
         # Get content and headers
