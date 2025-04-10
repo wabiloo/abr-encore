@@ -172,21 +172,61 @@ def run_server(
         port: Port to run the server on
         mode: Replay mode (time or next)
     """
+    import logging
+
     import uvicorn
+
+    # Configure uvicorn's logger to use loguru
+    class InterceptHandler(logging.Handler):
+        def emit(self, record):
+            # Get corresponding Loguru level if it exists
+            try:
+                level = logger.level(record.levelname).name
+            except ValueError:
+                level = record.levelno
+
+            # Find caller from where originated the logged message
+            frame, depth = logging.currentframe(), 2
+            while frame.f_code.co_filename == logging.__file__:
+                frame = frame.f_back
+                depth += 1
+
+            logger.opt(depth=depth, exception=record.exc_info).log(
+                level, record.getMessage()
+            )
+
+    # Get the current log level from loguru
+    log_level = logger._core.min_level
+    is_debug = log_level <= 10  # DEBUG level is 10
+
+    # Intercept everything at the root logger
+    logging.getLogger().handlers = [InterceptHandler()]
+    # Set log level based on current loguru level
+    logging.getLogger().setLevel(logging.DEBUG if is_debug else logging.INFO)
+    # Remove all default handlers from uvicorn loggers
+    logging.getLogger("uvicorn").handlers = []
+    logging.getLogger("uvicorn.access").handlers = []
+    logging.getLogger("uvicorn.error").handlers = []
+
+    # Set specific uvicorn loggers level too
+    logging.getLogger("uvicorn").setLevel(logging.DEBUG if is_debug else logging.INFO)
+    logging.getLogger("uvicorn.access").setLevel(
+        logging.DEBUG if is_debug else logging.INFO
+    )
+    logging.getLogger("uvicorn.error").setLevel(
+        logging.DEBUG if is_debug else logging.INFO
+    )
 
     # Ensure the HAR file exists
     if not os.path.exists(har_file_path):
         raise FileNotFoundError(f"HAR file not found: {har_file_path}")
 
     # Print some information
-    logger.info(f"Loading HAR file: {har_file_path}")
+    logger.debug(f"Loading HAR file: {har_file_path}")
     logger.info(f"Replay mode: {mode}")
 
     # Create the app
     app = create_app(har_file_path, mode)
-
-    # Run the server
-    logger.info(f"Starting server on http://{host}:{port}")
 
     # Detect stream type and print the appropriate URL
     stream_info = StreamHandler(har_file_path).get_stream_info()
@@ -197,8 +237,14 @@ def run_server(
     elif "hls" in stream_info["stream_type"]:
         logger.info(f"HLS stream to replay: http://{host}:{port}/stream.m3u8")
 
-    # Run the server
-    uvicorn.run(app, host=host, port=port)
+    # Run the server with log config configured to use our interceptor
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        log_config=None,
+        log_level="debug" if is_debug else "info",
+    )
 
 
 def main():

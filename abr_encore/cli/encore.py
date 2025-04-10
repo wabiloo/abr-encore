@@ -9,9 +9,57 @@ from pathlib import Path
 
 import click
 import requests
+from loguru import logger
 
 STATE_FILE = Path.home() / ".abr_encore" / "server_state.json"
 LOG_FILE = Path.home() / ".abr_encore" / "server_stdout.log"
+
+# Configure loguru
+# logger.remove()  # Remove default handler
+logger.add(
+    sys.stderr,
+    level="INFO",
+    format="<green>{time:HH:mm:ss}</green> | <level>{level: <8}</level> | <level>{message}</level>",
+)
+
+
+def configure_logger(debug=False):
+    """Configure the logger with the appropriate format and level."""
+    logger.remove()  # Remove all handlers
+
+    # Add stderr handler with minimal format for console
+    logger.add(
+        sys.stderr,
+        level="DEBUG" if debug else "INFO",
+        format="<green>{time:HH:mm:ss}</green> | <level>{level: <8}</level> | <level>{message}</level>",
+    )
+
+    # Add file handler with appropriate format based on debug mode
+    if debug:
+        # Detailed format for debug mode
+        logger.add(
+            LOG_FILE,
+            level="DEBUG",
+            format="<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
+            rotation="10 MB",
+            retention="1 week",
+            enqueue=True,
+            backtrace=True,
+            diagnose=True,
+        )
+        logger.debug("Debug mode enabled, showing detailed logs")
+        logger.debug(f"Logging full details to {LOG_FILE}")
+
+    else:
+        # Simplified format for normal mode
+        logger.add(
+            LOG_FILE,
+            level="INFO",
+            format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <level>{message}</level>",
+            rotation="10 MB",
+            retention="1 week",
+            enqueue=True,
+        )
 
 
 def ensure_state_dir():
@@ -102,57 +150,44 @@ def cli():
     default="time",
     help="Replay mode: 'time' (respect original timing) or 'next' (sequential)",
 )
-def start(har_file, host, port, mode):
+@click.option(
+    "--debug",
+    is_flag=True,
+    help="Enable debug mode with verbose logging",
+)
+def start(har_file, host, port, mode, debug):
     """Start the stream replay server."""
     if server_running():
         click.echo(click.style("Server is already running.", fg="red"))
         return
 
+    # Configure logger based on debug flag
+    configure_logger(debug)
+
+    # Import here to avoid potential circular imports
+    from abr_encore.api.app import run_server
+
+    # Save the state file so other encore commands can interact with this server
     ensure_state_dir()
-    log_file = open(LOG_FILE, "w")
+    pid = os.getpid()
+    save_state(pid, host, port, har_file)
 
-    # Start the server in a separate process
-    process = subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            f"""
-import sys
-from abr_encore.api.app import run_server
-run_server("{har_file}", "{host}", {port}, "{mode}")
-        """,
-        ],
-        stdout=log_file,
-        stderr=subprocess.STDOUT,
-    )
-
-    time.sleep(1)  # Give the server time to start
-    if process.poll() is None:
-        save_state(process.pid, host, port, har_file)
-        click.echo(f"Server started at {host}:{port} (pid {process.pid})")
-        click.echo("To stop the server, run `encore stop`")
-        click.echo(f"Logs available at: {LOG_FILE}")
-    else:
-        click.echo(
-            click.style("Failed to start server. Check the logs for details.", fg="red")
-        )
-
-    # Show some key information about the archive
-    info_data = make_api_request(
-        "get", "api/info", error_prefix="Failed to get stream info"
-    )
-    if not info_data:
-        raise click.ClickException("Failed to get stream info")
-
-    click.secho(f"Original stream: {info_data['manifest_url']}", dim=True)
-    click.secho(f"Manifest entries: {info_data['manifest_count']}", dim=True)
-    click.secho(
-        "You can now start the stream replay by fetching the manifest from the server.",
-        fg="white",
-    )
-    click.secho(get_server_url(), fg="white")
+    try:
+        # Run the server directly in this process
+        run_server(har_file, host, port, mode)
+    except KeyboardInterrupt:
+        click.echo(click.style("\nServer stopped with Ctrl+C", fg="yellow"))
+        # Remove the state file when stopping
+        if os.path.exists(STATE_FILE):
+            os.unlink(STATE_FILE)
+    except Exception as e:
+        click.echo(click.style(f"Server error: {str(e)}", fg="red"))
+        # Remove the state file on error
+        if os.path.exists(STATE_FILE):
+            os.unlink(STATE_FILE)
 
 
+# --- URL ---
 @cli.command()
 def url():
     """Get the server URL."""
@@ -176,6 +211,7 @@ def get_server_url():
         return f"http://{state['host']}:{state['port']}/stream.mpd"
 
 
+# --- STOP ---
 @cli.command()
 def stop():
     """Stop the stream replay server."""
@@ -189,6 +225,7 @@ def stop():
     click.echo(f"Server (pid {state['pid']}) stopped.")
 
 
+# --- MODE ---
 @cli.command()
 @click.option(
     "--mode",
