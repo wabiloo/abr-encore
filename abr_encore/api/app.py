@@ -129,6 +129,12 @@ def create_app(har_file_path: str, mode: str = "time") -> FastAPI:
                 status_code=500, detail=f"Failed to load HAR file: {str(e)}"
             )
 
+    @app.get("/api/manifests")
+    async def get_manifest_urls():
+        """Get all unique manifest URLs."""
+        candidate_urls = stream_handler.har_parser.get_manifest_urls()
+        return {"manifests": candidate_urls}
+
     @app.get("/stream.mpd")
     async def get_dash_manifest():
         """Get the next DASH manifest."""

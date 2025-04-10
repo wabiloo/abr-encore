@@ -58,6 +58,29 @@ class HarParser:
                 return header.value.lower()
         return None
 
+    def get_manifest_urls(self) -> Dict[str, List[str]]:
+        """Get all unique manifest URLs."""
+        hls_urls = set()
+        dash_urls = set()
+        for entry in self.entries:
+            url = entry.request.url
+            content_type = self._get_content_type(entry)
+
+            # skip HEAD and OPTIONS requests
+            if entry.request.method != "GET":
+                continue
+
+            if url.endswith(".m3u8") or content_type in [
+                "application/x-mpegurl",
+                "application/vnd.apple.mpegurl",
+            ]:
+                hls_urls.add(url)
+
+            if url.endswith(".mpd") or content_type == "application/dash+xml":
+                dash_urls.add(url)
+
+        return {"hls": list(hls_urls), "dash": list(dash_urls)}
+
     def get_manifest_entries(self) -> List[HarEntry]:
         """Get all entries related to manifest files."""
         manifest_entries = []

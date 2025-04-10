@@ -289,6 +289,17 @@ def info():
         click.echo(json.dumps(info_data, indent=2))
 
 
+# --- MANIFESTS ---
+@cli.command()
+def manifests():
+    """Get all unique manifest URLs."""
+    manifests_data = make_api_request(
+        "get", "api/manifests", error_prefix="Failed to get manifests"
+    )
+    if manifests_data:
+        click.echo(json.dumps(manifests_data, indent=2))
+
+
 # --- LOGS ---
 @cli.group()
 def logs():
