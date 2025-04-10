@@ -4,7 +4,6 @@ import os
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import click
@@ -135,11 +134,14 @@ def make_api_request(method, endpoint, params=None, error_prefix="Request failed
 
 
 @click.group()
-def cli():
+@click.pass_context
+def cli(ctx):
     """ABR Encore - HLS/DASH Stream Replay Tool"""
-    pass
+    ctx.ensure_object(dict)
+    ctx.obj["debug"] = False
 
 
+# -- START --
 @cli.command()
 @click.argument("har_file", type=click.Path(exists=True))
 @click.option("--host", default="127.0.0.1", help="Host to bind the server to")
@@ -242,6 +244,7 @@ def mode(mode):
         click.echo(f"Replay mode set to: {mode}")
 
 
+# --- RESTART ---
 @cli.command()
 def restart():
     """Restart the stream replay."""
@@ -252,6 +255,7 @@ def restart():
         click.echo("Stream replay restarted")
 
 
+# --- GOTO ---
 @cli.command()
 @click.option("--id", help="ID of the entry to jump to")
 @click.option("--index", type=int, help="Index of the entry to jump to")
@@ -262,9 +266,17 @@ def restart():
 )
 @click.option("--plus", type=int, help="Number of entries to jump forward")
 @click.option("--next", is_flag=True, help="Move forward 1 entry")
-def goto(id=None, index=None, time=None, plus=None, next=False):
+@click.option("--start", is_flag=True, help="Move to the first entry")
+def goto(id=None, index=None, time=None, plus=None, next=False, start=False, end=False):
     """Jump to a specific point in the stream using ID, index, time, or plus."""
-    if not any([id, index, time, plus, next]):
+    if (
+        id is None
+        and index is None
+        and time is None
+        and plus is None
+        and not next
+        and not start
+    ):
         click.echo(
             click.style(
                 "Error: One of --id, --index, --time, --plus, or --next must be specified",
@@ -284,6 +296,8 @@ def goto(id=None, index=None, time=None, plus=None, next=False):
         params["plus"] = plus
     elif next:
         params["plus"] = 1
+    elif start:
+        params["index"] = 0
 
     result = make_api_request(
         "post", "api/goto", params=params, error_prefix="Failed to jump"
@@ -292,6 +306,7 @@ def goto(id=None, index=None, time=None, plus=None, next=False):
         click.echo(result["status"])
 
 
+# --- STATUS ---
 @cli.command()
 def status():
     """Get the current status of the stream replay."""
@@ -302,6 +317,7 @@ def status():
         click.echo(json.dumps(status_data, indent=2))
 
 
+# --- INFO ---
 @cli.command()
 def info():
     """Get information about the loaded stream."""
@@ -312,13 +328,17 @@ def info():
         click.echo(json.dumps(info_data, indent=2))
 
 
-@cli.command()
+# --- LOGS ---
+@cli.group()
 def logs():
     """Show server logs."""
     if not server_running():
         click.echo(click.style("Server not running.", fg="red"))
         return
 
+
+@logs.command()
+def tail():
     click.echo(
         click.style("Attaching to server logs (press Ctrl+C to exit)...", fg="green")
     )
