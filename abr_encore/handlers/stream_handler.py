@@ -65,7 +65,7 @@ class StreamHandler:
 
         # Log the manifest index
         logger.info(
-            f"Returned manifest index {headers['X-Encore-Index']}: id={headers['X-Encore-ID']} | time={headers['X-Encore-Original-Time']}"
+            f"Returned manifest index {headers['X-Encore-Manifest-Index']}: id={headers['X-Encore-ID']} | time={headers['X-Encore-Original-Time']}"
         )
         return response
 

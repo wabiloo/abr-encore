@@ -81,17 +81,31 @@ class StreamReplay:
         self.start_time = datetime.now()
         self.cursor = 0
 
-        # Get content and headers
-        entry = self.manifest_entries[0]
+        # Get content and headers from the first manifest entry
+        content, headers, _ = self._get_manifest_content(self.cursor)
+        return content, headers
+
+    def _get_manifest_content(
+        self, index: int
+    ) -> Tuple[Optional[str], Dict[str, str], int]:
+        """Get manifest content and headers for a specific index.
+
+        Args:
+            index: The index of the manifest entry to retrieve
+
+        Returns:
+            Tuple of (content, headers, status_code)
+        """
+        entry = self.manifest_entries[index]
         content = self.parser.decode_response_content(entry)
         headers = self._extract_headers(entry)
 
         # Add tracking headers
-        headers["X-Encore-Index"] = "0"
+        headers["X-Encore-Manifest-Index"] = str(index)
         headers["X-Encore-ID"] = entry.id
         headers["X-Encore-Original-Time"] = entry.startedDateTime.isoformat()
 
-        return content, headers
+        return content, headers, entry.response.status
 
     def get_next_manifest(
         self, request_time: datetime
@@ -147,18 +161,9 @@ class StreamReplay:
 
         # Update the current index
         self.cursor = next_index
-        entry = self.manifest_entries[next_index]
 
-        # Get content and headers
-        content = self.parser.decode_response_content(entry)
-        headers = self._extract_headers(entry)
-
-        # Add tracking headers
-        headers["X-Encore-Index"] = str(next_index)
-        headers["X-Encore-ID"] = entry.id
-        headers["X-Encore-Original-Time"] = entry.startedDateTime.isoformat()
-
-        return content, headers, entry.response.status
+        # Get content and headers using the helper method
+        return self._get_manifest_content(next_index)
 
     def get_next_response(
         self, request_url: str, request_time: datetime
@@ -192,7 +197,7 @@ class StreamReplay:
 
         # Add tracking headers
         headers["X-Encore-ID"] = entry.id
-        headers["X-Encore-Index"] = str(entry.index)
+        headers["X-Encore-Entry-Index"] = str(entry.index)
         headers["X-Encore-Original-Time"] = entry.startedDateTime.isoformat()
 
         return content, headers, entry.response.status
