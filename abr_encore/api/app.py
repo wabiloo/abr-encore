@@ -26,7 +26,7 @@ def create_app(
     app = FastAPI(
         title="HAR Replay",
         description="A tool to replay HLS or DASH streams from HAR files",
-        version="0.1.0",
+        version="0.2.0",
     )
 
     # Initialize the stream handler
