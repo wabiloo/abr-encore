@@ -1,26 +1,32 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException, Request, Response
 from loguru import logger
+from trace_shrink import ArchiveReader, TraceEntry, open_archive
 
 from abr_encore.core.exceptions import NoManifestEntriesFound, StreamEndReached
 
 from ..utils.url_utils import get_path_from_url
-from .archive import HarHandler
 from .replay import StreamReplay
 
 
-class StreamHandler:
-    def __init__(self, har_path: str):
+class RequestHandler:
+    def __init__(self, trace_file_path: str):
         """Initialize the stream handler.
 
         Args:
-            har_path: Path to the HAR file
+            trace_file_path: Path to the trace file
         """
-        self.archive_handler = HarHandler(har_path)
-        self.stream_replay = StreamReplay(self.archive_handler)
-        self.har_path = har_path
+        self.archive_reader: ArchiveReader = open_archive(trace_file_path)
+        # Pick the first manifest URL by default (user can override later)
+        manifest_urls = self.archive_reader.get_abr_manifest_urls()
+        if not manifest_urls:
+            raise ValueError("No manifest URLs found in trace file.")
+        # TODO - check if multiple manifests are there, and if so, allow the user to select which one to use
+        self.manifest_url = str(manifest_urls[0].url)
+        self.stream_replay = StreamReplay(self.archive_reader, self.manifest_url)
+        self.trace_file_path = trace_file_path
         self.has_started = False
 
     def set_replay_mode(self, mode: str) -> None:
@@ -53,7 +59,7 @@ class StreamHandler:
                 self.has_started = True
             else:
                 # Get the next manifest based on the current mode
-                request_time = datetime.now()
+                request_time = datetime.now(timezone.utc)
                 content, headers = self.stream_replay.get_next_manifest(request_time)
         except StreamEndReached:
             raise HTTPException(status_code=410, detail="Stream has ended")
@@ -104,15 +110,14 @@ class StreamHandler:
         Returns:
             The index jumped to
         """
-        if index < 0 or index >= len(self.archive_handler.entries):
+        if index < 0 or index >= len(self.archive_reader.entries):
             raise HTTPException(
                 status_code=404,
-                detail=f"Entry index {index} out of range, this archive has {len(self.archive_handler.entries)} entries",
+                detail=f"Entry index {index} out of range, this archive has {len(self.archive_reader.entries)} entries",
             )
         self.stream_replay.set_cursor(index)
         return index
 
-    # TODO - move the logic to the HarHandler class
     async def move_cursor_to_time(self, time_str: str) -> int:
         """Jump to an entry closest to the specified datetime.
 
@@ -125,154 +130,56 @@ class StreamHandler:
         Returns:
             The index jumped to
         """
-        try:
-            # First try to parse as ISO8601
-            try:
-                target_datetime = datetime.fromisoformat(
-                    time_str.replace("Z", "+00:00")
-                )
-            except ValueError:
-                # If that fails, try parsing as RFC 2822 format
-                import email.utils
+        import email.utils
+        import re
 
-                parsed_tuple = email.utils.parsedate_tz(time_str)
-                if parsed_tuple is not None:
-                    target_datetime = datetime.fromtimestamp(
-                        email.utils.mktime_tz(parsed_tuple)
+        # Try ISO8601
+        try:
+            target_datetime = datetime.fromisoformat(time_str.replace("Z", "+00:00"))
+            if target_datetime.tzinfo is None:
+                target_datetime = target_datetime.replace(tzinfo=timezone.utc)
+        except ValueError:
+            # Try RFC 2822
+            parsed_tuple = email.utils.parsedate_tz(time_str)
+            if parsed_tuple is not None:
+                target_datetime = datetime.fromtimestamp(
+                    email.utils.mktime_tz(parsed_tuple), tz=timezone.utc
+                )
+            else:
+                # Try simple time (HH:MM:SS[.ms])
+                time_match = re.match(
+                    r"^(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,3}))?)?$", time_str
+                )
+                if time_match:
+                    hour = int(time_match.group(1))
+                    minute = int(time_match.group(2))
+                    second = int(time_match.group(3) or 0)
+                    millisecond = int(time_match.group(4) or 0)
+                    # Use today's date in UTC
+                    now = datetime.now(timezone.utc)
+                    target_datetime = now.replace(
+                        hour=hour,
+                        minute=minute,
+                        second=second,
+                        microsecond=millisecond * 1000,
+                        tzinfo=timezone.utc,
                     )
                 else:
-                    # If that fails too, try parsing as a simple time string (HH:MM:SS[.ms])
-                    import re
-
-                    time_match = re.match(
-                        r"^(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,3}))?)?$",
-                        time_str,
-                    )
-                    if time_match:
-                        hour = int(time_match.group(1))
-                        minute = int(time_match.group(2))
-                        second = int(time_match.group(3) or 0)
-                        # Add millisecond support
-                        millisecond = int(time_match.group(4) or 0)
-
-                        if hour > 23 or minute > 59 or second > 59:
-                            raise ValueError("Invalid time values")
-
-                        # For time-only strings, we'll search for the time regardless of date
-                        # Find all entries with matching time components
-                        matching_entries = []
-                        for entry in self.archive_handler.entries:
-                            entry_time = entry.startedDateTime
-                            # Check with millisecond precision if provided
-                            if millisecond > 0:
-                                entry_ms = entry_time.microsecond // 1000
-                                if (
-                                    entry_time.hour == hour
-                                    and entry_time.minute == minute
-                                    and entry_time.second == second
-                                    and abs(entry_ms - millisecond) < 10
-                                ):  # Small tolerance for ms
-                                    matching_entries.append(entry)
-                            else:
-                                # Without milliseconds, just match hour, minute, second
-                                if (
-                                    entry_time.hour == hour
-                                    and entry_time.minute == minute
-                                    and entry_time.second == second
-                                ):
-                                    matching_entries.append(entry)
-
-                        if matching_entries:
-                            # If we found entries with matching time, use the first one
-                            closest_entry = matching_entries[0]
-                            index = getattr(closest_entry, "index", None)
-                            if index is None:
-                                index = self.find_entry_index_by_id(closest_entry.id)
-                                if index is None:
-                                    raise HTTPException(
-                                        status_code=404,
-                                        detail="Could not determine entry index",
-                                    )
-                            self.stream_replay.set_cursor(index)
-                            return index
-
-                        # If no exact matches, fall back to searching for the closest time
-                        # regardless of date (find an entry with closest hour:minute:second.ms)
-                        closest_entry = None
-                        min_time_diff = float("inf")
-
-                        # Convert to total milliseconds for easier comparison
-                        time_ms = (
-                            hour * 3600 + minute * 60 + second
-                        ) * 1000 + millisecond
-
-                        for entry in self.archive_handler.entries:
-                            entry_time = entry.startedDateTime
-                            entry_ms = entry_time.microsecond // 1000
-                            entry_time_ms = (
-                                entry_time.hour * 3600
-                                + entry_time.minute * 60
-                                + entry_time.second
-                            ) * 1000 + entry_ms
-
-                            # Calculate difference, accounting for day wrap-around (24 hours in ms)
-                            day_ms = 24 * 60 * 60 * 1000
-                            time_diff = min(
-                                abs(entry_time_ms - time_ms),
-                                day_ms - abs(entry_time_ms - time_ms),
-                            )
-
-                            if time_diff < min_time_diff:
-                                min_time_diff = time_diff
-                                closest_entry = entry
-
-                        if closest_entry:
-                            index = getattr(closest_entry, "index", None)
-                            if index is None:
-                                index = self.find_entry_index_by_id(closest_entry.id)
-                                if index is None:
-                                    raise HTTPException(
-                                        status_code=404,
-                                        detail="Could not determine entry index",
-                                    )
-                            self.stream_replay.set_cursor(index)
-                            return index
-
-                    # None of the formats matched
-                    raise ValueError("Invalid datetime format")
-
-            # For full datetime formats (ISO8601 and RFC 2822), find entry with closest datetime
-            closest_entry = None
-            min_time_diff = float("inf")
-
-            for entry in self.archive_handler.entries:
-                time_diff = abs(
-                    (entry.startedDateTime - target_datetime).total_seconds()
-                )
-                if time_diff < min_time_diff:
-                    min_time_diff = time_diff
-                    closest_entry = entry
-
-            if not closest_entry:
-                raise HTTPException(
-                    status_code=404, detail="No entry found at specified time"
-                )
-
-            index = getattr(closest_entry, "index", None)
-            if index is None:
-                index = self.find_entry_index_by_id(closest_entry.id)
-                if index is None:
                     raise HTTPException(
-                        status_code=404, detail="Could not determine entry index"
+                        status_code=400,
+                        detail="Invalid datetime format. Expected ISO8601, RFC 2822, or simple time (HH:MM:SS[.ms])",
                     )
 
-            self.stream_replay.set_cursor(index)
-            return index
-        except ValueError:
+        # Use ManifestStream to find the closest entry
+        manifest_stream = self.stream_replay.manifest_stream
+        found_entry = manifest_stream.find_entry_by_time(target_datetime)
+        if not found_entry:
             raise HTTPException(
-                status_code=400,
-                detail="Invalid datetime format. Expected ISO8601 (YYYY-MM-DDThh:mm:ss.sssZ), RFC 2822 (e.g., 'Tue, 08 Apr 2025 18:52:05 GMT'), or simple time (HH:MM:SS[.ms])",
+                status_code=404, detail="No manifest entry found at specified time"
             )
+        index = manifest_stream.entries.index(found_entry)
+        self.stream_replay.set_cursor(index)
+        return index
 
     # TODO - This seems to replicate quite a lot of the logic of the others
     async def handle_generic_request(self, request: Request) -> Response:
@@ -293,7 +200,7 @@ class StreamHandler:
 
         # Check if there's an entry with a matching path
         matching_entry = None
-        for entry in self.archive_handler.entries:
+        for entry in self.archive_reader.entries:
             entry_path = get_path_from_url(entry.request.url)
             if entry_path == request_path:
                 matching_entry = entry
@@ -305,7 +212,7 @@ class StreamHandler:
             # If no matching path, use the full URL (will likely 404)
             request_url = str(request.url)
 
-        request_time = datetime.now()
+        request_time = datetime.now(timezone.utc)
 
         # Get the next response
         content, headers, status_code = self.stream_replay.get_next_response(
@@ -328,20 +235,20 @@ class StreamHandler:
         Returns:
             Dictionary with stream information
         """
-        # Get counts
-        manifest_entries = self.archive_handler.get_tracked_manifest_entries()
-        segment_entries = self.archive_handler.get_segment_entries()
-
+        manifest_entries = self.stream_replay.manifest_stream.entries
+        segment_entries = [
+            e for e in self.archive_reader.entries if e not in manifest_entries
+        ]
+        stream_type = self.stream_replay.manifest_stream.format
         return {
-            "file_path": self.har_path,
-            "stream_type": self.archive_handler.get_stream_type(),
-            "manifest_url": self.archive_handler.manifest_url_tracked,
-            "entries_count": len(self.archive_handler.entries),
+            "file_path": self.trace_file_path,
+            "stream_type": stream_type.value.lower() if stream_type else "unknown",
+            "manifest_url": self.manifest_url,
+            "entries_count": len(self.archive_reader.entries),
             "manifest_count": len(manifest_entries),
             "segment_count": len(segment_entries),
         }
 
-    # TODO - too much overlap with get_stream_info. This should just be tracking the cursor
     def get_stream_status(self) -> Dict[str, Any]:
         """Get the current status of the stream replay.
 
@@ -350,16 +257,15 @@ class StreamHandler:
         """
         current_manifest_url = None
 
-        if self.stream_replay.manifest_entries and self.stream_replay.cursor < len(
-            self.stream_replay.manifest_entries
-        ):
-            current_manifest_url = self.stream_replay.manifest_entries[
+        manifest_entries = self.stream_replay.manifest_stream.entries
+        if manifest_entries and self.stream_replay.cursor < len(manifest_entries):
+            current_manifest_url = manifest_entries[
                 self.stream_replay.cursor
             ].request.url
 
         return {
-            "har_file": self.har_path,
-            "stream_type": self.archive_handler.get_stream_type(),
+            "har_file": self.trace_file_path,
+            "stream_type": self.archive_reader.get_stream_type(),
             "mode": self.stream_replay.mode,
             "current_manifest": current_manifest_url,
             "started_at": self.stream_replay.replay_start_time.isoformat()
@@ -379,7 +285,7 @@ class StreamHandler:
         return next(
             (
                 index
-                for index, entry in enumerate(self.archive_handler.entries)
+                for index, entry in enumerate(self.archive_reader.entries)
                 if entry.id == id
             ),
             None,

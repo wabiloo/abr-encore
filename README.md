@@ -2,11 +2,11 @@
 
 _ Mesdames, messieurs, à votre demande répétée…
 
-A tool to replay HLS or DASH streams from HAR files. This tool can be used to replay streaming media content that was captured in a HAR file (HTTP Archive) using browser tools like Chrome DevTools or Fiddler.
+A tool to replay HLS or DASH streams from archive/trace files. It can be used to replay streaming media content that was captured in a HAR file (HTTP Archive)  using browser tools like Chrome DevTools or Fiddler, or in a Proxyman log file.
 
 ## Features
 
-- Automatically detects HLS (.m3u8) or DASH (.mpd) streams in HAR files
+- Automatically detects HLS (.m3u8) or DASH (.mpd) streams in archive/trace files
 - Two replay modes:
   - `time`: Replays the stream according to the original timeline (each request is evaluated against the original timeline)
   - `next`: Returns each manifest in sequence without time constraints
@@ -20,8 +20,9 @@ A tool to replay HLS or DASH streams from HAR files. This tool can be used to re
 The project is structured into several key components:
 
 - `StreamReplay`: Core replay engine that manages manifest timing and selection
-- `StreamHandler`: HTTP layer that bridges between FastAPI and the replay engine
-- `HarParser`: Handles HAR file parsing and stream type detection
+- `RequestHandler`: HTTP layer that bridges between FastAPI and the replay engine
+
+It also relies on the `trace-shrink` library to parse the archive file and extract the stream information from it.
 
 ## Requirements
 
@@ -44,7 +45,7 @@ pip install -e .
 
 ### Running the server
 
-The HAR Replay tool is a CLI application that takes the path to a HAR file as an argument:
+The ABR Encore tool is a CLI application that takes the path to a archive/trace file as an argument:
 
 ```bash
 # Basic usage
@@ -63,7 +64,7 @@ The server will start on http://localhost:8000 by default.
 
 ```
 positional arguments:
-  har_file              Path to the HAR file
+  trace_file            Path to the archive/trace file
 
 options:
   -h, --help            Show this help message and exit

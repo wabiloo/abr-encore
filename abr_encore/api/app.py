@@ -4,18 +4,20 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException, Request
 from loguru import logger
 
-from ..core.request_handler import StreamHandler
+from ..core.request_handler import RequestHandler
 from ..utils.url_utils import download_file
-from .models import HarFileInfo, ReplayModeEnum, StreamStatus
+from .models import ReplayModeEnum, StreamStatus, TraceFileInfo
 
 
 def create_app(
-    har_file_path: str, mode: str = "time", stream_handler: StreamHandler = None
+    trace_file_path: str,
+    mode: str = "time",
+    stream_handler: RequestHandler | None = None,
 ) -> FastAPI:
     """Create the FastAPI application with pre-initialized handler.
 
     Args:
-        har_file_path: Path to the HAR file
+        trace_file_path: Path to the trace file (HAR or Proyxman, as supported by trace-shrink)
         mode: Replay mode (time or next)
         stream_handler: Existing stream handler
 
@@ -24,15 +26,15 @@ def create_app(
     """
     # Create the FastAPI app
     app = FastAPI(
-        title="HAR Replay",
-        description="A tool to replay HLS or DASH streams from HAR files",
+        title="ABR Encore",
+        description="A tool to replay HLS or DASH streams from trace files",
         version="0.2.0",
     )
 
     # Initialize the stream handler
     if stream_handler is None:
         try:
-            stream_handler = StreamHandler(har_file_path)
+            stream_handler = RequestHandler(trace_file_path)
             stream_handler.set_replay_mode(mode)
         except Exception as e:
             # This will be shown at startup
@@ -46,7 +48,7 @@ def create_app(
         # We need to avoid the HEAD request to be counted as a request, as it messes up with the cursor
         return {"status": "Stream is available"}
 
-    @app.get("/api/info", response_model=HarFileInfo)
+    @app.get("/api/info", response_model=TraceFileInfo)
     async def get_stream_info():
         """Get information about the loaded stream."""
         return stream_handler.get_stream_info()
@@ -121,7 +123,7 @@ def create_app(
             file_path = await download_file(url, filename)
 
             # Create a new stream handler with the downloaded file
-            new_handler = StreamHandler(file_path)
+            new_handler = RequestHandler(file_path)
             new_handler.set_replay_mode(stream_handler.stream_replay.mode)
 
             # Replace the old handler with the new one
@@ -143,8 +145,8 @@ def create_app(
     @app.get("/api/manifests")
     async def get_manifest_urls():
         """Get all unique manifest URLs."""
-        candidate_urls = stream_handler.archive_handler.detect_manifest_urls()
-        return {"manifests": candidate_urls}
+        candidate_urls = stream_handler.archive_reader.get_abr_manifest_urls()
+        return {"manifests": [str(url.url) for url in candidate_urls]}
 
     @app.get("/stream.mpd")
     async def get_dash_manifest():
@@ -248,9 +250,9 @@ def run_server(
     if not os.path.exists(har_file_path):
         raise FileNotFoundError(f"HAR file not found: {har_file_path}")
 
-    # Create the StreamHandler only once and reuse it
+    # Create the RequestHandler only once and reuse it
     logger.debug(f"Loading HAR file: {har_file_path}")
-    stream_handler = StreamHandler(har_file_path)
+    stream_handler = RequestHandler(har_file_path)
 
     logger.info(f"Replay mode set to: {mode}")
     stream_handler.set_replay_mode(mode)

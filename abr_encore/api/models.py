@@ -9,7 +9,7 @@ class ReplayModeEnum(str, Enum):
     TIME = "time"
 
 
-class HarFileInfo(BaseModel):
+class TraceFileInfo(BaseModel):
     file_path: str
     stream_type: str = Field(..., description="Either 'hls' or 'dash'")
     manifest_url: Optional[str] = None
@@ -19,7 +19,7 @@ class HarFileInfo(BaseModel):
 
 
 class StreamStatus(BaseModel):
-    har_file: str
+    trace_file: str
     stream_type: str = Field(..., description="Either 'hls' or 'dash'")
     mode: ReplayModeEnum
     current_manifest: Optional[str] = None

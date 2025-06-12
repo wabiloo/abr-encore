@@ -13,6 +13,7 @@ dependencies = [
     "click>=8.0.0",
     "requests>=2.31.0",
     "loguru>=0.7.3",
+    "trace-shrink",
 ]
 
 [build-system]
@@ -25,9 +26,14 @@ packages = ["abr_encore"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
+[tool.uv.sources]
+trace-shrink = { path = "../trace-shrink", editable = true }
+
 [dependency-groups]
 dev = [
+    "httpx>=0.28.1",
     "pytest>=8.3.5",
+    "pytest-asyncio>=1.0.0",
 ]
 
 [project.scripts]
