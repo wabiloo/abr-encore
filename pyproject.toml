@@ -25,6 +25,11 @@ packages = ["abr_encore"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
+[dependency-groups]
+dev = [
+    "pytest>=8.3.5",
+]
+
 [project.scripts]
 abr-encore = "main:main"
 encore = "abr_encore.cli.encore:cli"

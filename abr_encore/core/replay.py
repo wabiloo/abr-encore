@@ -1,13 +1,14 @@
 import mimetypes
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
-from dateutil.parser import parse as parse_date
 from loguru import logger
 
+from abr_encore.core.exceptions import NoManifestEntriesFound, StreamEndReached
+
 from ..utils.url_utils import get_path_from_url
+from .archive import HarHandler
 from .models import HarEntry
-from .parser import HarParser
 
 
 class ReplayMode:
@@ -16,25 +17,26 @@ class ReplayMode:
 
 
 class StreamReplay:
-    def __init__(self, har_parser: HarParser):
+    def __init__(self, archive_handler: HarHandler):
         """Initialize the stream replay with a HAR parser.
 
         Args:
-            har_parser: The HAR parser instance
+            archive_handler: The archive handler instance
         """
-        self.parser = har_parser
-        self.cursor = 0
-        self.start_time: Optional[datetime] = None
+        self.archive_handler = archive_handler
+        self.cursor = 0  # tracks the index of the current tracked manifest entry
+        self.replay_start_time: Optional[datetime] = None
         self.mode = ReplayMode.TIME
 
         # Get all manifest entries and sort by timestamp
         self.manifest_entries = sorted(
-            self.parser.get_manifest_entries(), key=lambda e: e.startedDateTime
+            self.archive_handler.get_tracked_manifest_entries(),
+            key=lambda e: e.startedDateTime,
         )
 
     def reset(self):
         """Reset the stream state."""
-        self.start_time = None
+        self.replay_start_time = datetime.now()
         self.cursor = 0
 
     def set_mode(self, mode: str) -> None:
@@ -68,23 +70,6 @@ class StreamReplay:
         """
         return self.set_cursor(self.cursor + delta)
 
-    def get_initial_manifest(self) -> Tuple[Optional[str], Dict[str, str]]:
-        """Get the initial manifest content and its headers.
-
-        Returns:
-            Tuple of (content, headers)
-        """
-        if not self.manifest_entries:
-            return None, {}
-
-        # Set the start time
-        self.start_time = datetime.now()
-        self.cursor = 0
-
-        # Get content and headers from the first manifest entry
-        content, headers, _ = self._get_manifest_content(self.cursor)
-        return content, headers
-
     def _get_manifest_content(
         self, index: int
     ) -> Tuple[Optional[str], Dict[str, str], int]:
@@ -97,19 +82,37 @@ class StreamReplay:
             Tuple of (content, headers, status_code)
         """
         entry = self.manifest_entries[index]
-        content = self.parser.decode_response_content(entry)
+        content = self.archive_handler.decode_response_content(entry)
         headers = self._extract_headers(entry)
 
-        # Add tracking headers
+        # Add debug headers
         headers["X-Encore-Manifest-Index"] = str(index)
         headers["X-Encore-ID"] = entry.id
         headers["X-Encore-Original-Time"] = entry.startedDateTime.isoformat()
 
-        return content, headers, entry.response.status
+        original_status = entry.response.status
+
+        return content, headers, original_status
+
+    def get_initial_manifest(self) -> Tuple[Optional[str], Dict[str, str]]:
+        """Get the initial manifest content and its headers.
+
+        Returns:
+            Tuple of (content, headers, status_code)
+        """
+        if not self.manifest_entries:
+            raise NoManifestEntriesFound()
+
+        # Set the start time
+        self.reset()
+
+        # Get content and headers from the first manifest entry
+        content, headers, _ = self._get_manifest_content(self.cursor)
+        return content, headers
 
     def get_next_manifest(
         self, request_time: datetime
-    ) -> Tuple[Optional[str], Dict[str, str], int]:
+    ) -> Tuple[Optional[str], Dict[str, str]]:
         """Get the next manifest based on the current mode.
 
         Args:
@@ -119,51 +122,50 @@ class StreamReplay:
             Tuple of (content, headers, status_code)
         """
         if not self.manifest_entries:
-            return None, {}, 404
-
-        next_index = self.cursor
+            raise NoManifestEntriesFound()
 
         if self.mode == ReplayMode.NEXT:
             # Check if we've reached the last entry
             if self.cursor >= len(self.manifest_entries) - 1:
-                return None, {}, 410
+                raise StreamEndReached()
             # Move to the next manifest
             next_index = self.cursor + 1
         elif self.mode == ReplayMode.TIME:
             # Find the next manifest based on time delta
-            if not self.start_time or not self.parser.stream_type.first_timestamp:
-                return None, {}, 500
+            delta_since_first_request_ms = (
+                request_time - self.replay_start_time
+            ).total_seconds() * 1000
 
-            current_delta_ms = (request_time - self.start_time).total_seconds() * 1000
+            first_entry_timestamp = self.archive_handler.get_tracked_manifest_entries()[
+                0
+            ].startedDateTime
 
             # Find the next manifest that matches our time delta
+            selected_entry = None
             for i, entry in enumerate(
                 self.manifest_entries[self.cursor :],
                 self.cursor,
             ):
                 entry_time_delta = (
-                    entry.startedDateTime - self.parser.stream_type.first_timestamp
+                    entry.startedDateTime - first_entry_timestamp
                 ).total_seconds() * 1000
-                if entry_time_delta >= current_delta_ms:
-                    next_index = i
+                if entry_time_delta >= delta_since_first_request_ms:
+                    # return as soon as we find a match
+                    selected_entry = entry
                     break
-            else:
-                # If no matching manifest found and we're past the last entry's time,
-                # return 410 Gone
-                last_entry = self.manifest_entries[-1]
-                last_entry_delta = (
-                    last_entry.startedDateTime - self.parser.stream_type.first_timestamp
-                ).total_seconds() * 1000
-                if current_delta_ms > last_entry_delta:
-                    return None, {}, 410
-                # Otherwise, use the last entry
-                next_index = len(self.manifest_entries) - 1
+
+            # no entry selected if the time delta between requests is larger than the total duration of the stream
+            if selected_entry is None:
+                raise StreamEndReached()
+
+            next_index = self.manifest_entries.index(selected_entry)
 
         # Update the current index
         self.cursor = next_index
 
         # Get content and headers using the helper method
-        return self._get_manifest_content(next_index)
+        content, headers, _ = self._get_manifest_content(next_index)
+        return content, headers
 
     def get_next_response(
         self, request_url: str, request_time: datetime
@@ -187,12 +189,12 @@ class StreamReplay:
             return content, headers, status_code
 
         # For non-manifest requests, find a direct match
-        entry = self.parser.get_entry_by_url(request_url)
+        entry = self.archive_handler.get_first_entry_by_url(request_url)
         if not entry:
             return None, {}, 404
 
         # Get content and headers
-        content = self.parser.decode_response_content(entry)
+        content = self.archive_handler.decode_response_content(entry)
         headers = self._extract_headers(entry)
 
         # Add tracking headers
@@ -200,7 +202,7 @@ class StreamReplay:
         headers["X-Encore-Entry-Index"] = str(entry.index)
         headers["X-Encore-Original-Time"] = entry.startedDateTime.isoformat()
 
-        return content, headers, entry.response.status
+        return content, headers, 200
 
     def _is_manifest_url(self, url: str) -> bool:
         """Check if the URL is for a manifest file."""

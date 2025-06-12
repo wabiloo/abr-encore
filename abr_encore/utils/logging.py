@@ -23,6 +23,14 @@ def setup_custom_levels():
 setup_custom_levels()
 
 
+# Custom format function to replace 'WARNING' with 'WARN'
+def format_record(record):
+    level_name = record["level"].name
+    if level_name == "WARNING":
+        level_name = "WARN"
+    return f"<green>{record['time']:HH:mm:ss}</green> | <level>{level_name:<6}</level> | <level>{record['message']}</level>\n"
+
+
 def configure_logger(debug=False):
     """Configure the logger with the appropriate format and level.
 
@@ -39,7 +47,7 @@ def configure_logger(debug=False):
     logger.add(
         sys.stderr,
         level="DEBUG" if debug else "INFO",
-        format="<green>{time:HH:mm:ss}</green> | <level>{level: <6}</level> | <level>{message}</level>",
+        format=format_record,
     )
 
     # Add file handler with appropriate format based on debug mode

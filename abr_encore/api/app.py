@@ -4,17 +4,20 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException, Request
 from loguru import logger
 
-from ..handlers.stream_handler import StreamHandler
+from ..core.request_handler import StreamHandler
 from ..utils.url_utils import download_file
 from .models import HarFileInfo, ReplayModeEnum, StreamStatus
 
 
-def create_app(har_file_path: str, mode: str = "time") -> FastAPI:
+def create_app(
+    har_file_path: str, mode: str = "time", stream_handler: StreamHandler = None
+) -> FastAPI:
     """Create the FastAPI application with pre-initialized handler.
 
     Args:
         har_file_path: Path to the HAR file
         mode: Replay mode (time or next)
+        stream_handler: Existing stream handler
 
     Returns:
         FastAPI application
@@ -27,13 +30,21 @@ def create_app(har_file_path: str, mode: str = "time") -> FastAPI:
     )
 
     # Initialize the stream handler
-    try:
-        stream_handler = StreamHandler(har_file_path)
-        stream_handler.set_replay_mode(mode)
-    except Exception as e:
-        # This will be shown at startup
-        print(f"Error initializing stream handler: {str(e)}")
-        raise
+    if stream_handler is None:
+        try:
+            stream_handler = StreamHandler(har_file_path)
+            stream_handler.set_replay_mode(mode)
+        except Exception as e:
+            # This will be shown at startup
+            print(f"Error initializing stream handler: {str(e)}")
+            raise
+
+    @app.head("/")
+    async def head():
+        """Head request to check if the stream is available."""
+
+        # We need to avoid the HEAD request to be counted as a request, as it messes up with the cursor
+        return {"status": "Stream is available"}
 
     @app.get("/api/info", response_model=HarFileInfo)
     async def get_stream_info():
@@ -64,7 +75,7 @@ def create_app(har_file_path: str, mode: str = "time") -> FastAPI:
         index: Optional[int] = None,
         time: Optional[str] = None,
     ):
-        """Jump to a specific entry in the stream.
+        """Move the cursor to a specific entry in the stream. The next request will use it as reference to calculate the next one.
 
         Args:
             plus: Number of entries to jump forward
@@ -76,18 +87,18 @@ def create_app(har_file_path: str, mode: str = "time") -> FastAPI:
                  - Simple time format (e.g., "18:52:05" or "18:52:05.671") - finds entry with closest time regardless of date, in UTC
         """
         if id is not None:
-            result_index = await stream_handler.jump_to_entry_with_id(id)
+            result_index = await stream_handler.move_cursor_to_entry_with_id(id)
             return {
                 "status": f"Stream jumped to entry with ID {id} (index {result_index})"
             }
         elif plus is not None:
-            result_index = await stream_handler.jump_to_entry_with_plus(plus)
+            result_index = await stream_handler.move_cursor_forward(plus)
             return {"status": f"Stream jumped to index {result_index}"}
         elif index is not None:
-            result_index = await stream_handler.jump_to_entry_with_index(index)
+            result_index = await stream_handler.move_cursor_to_index(index)
             return {"status": f"Stream jumped to index {result_index}"}
         elif time is not None:
-            result_index = await stream_handler.jump_to_entry_with_time(time)
+            result_index = await stream_handler.move_cursor_to_time(time)
             return {
                 "status": f"Stream jumped to time {time} UTC (index {result_index})"
             }
@@ -132,7 +143,7 @@ def create_app(har_file_path: str, mode: str = "time") -> FastAPI:
     @app.get("/api/manifests")
     async def get_manifest_urls():
         """Get all unique manifest URLs."""
-        candidate_urls = stream_handler.har_parser.get_manifest_urls()
+        candidate_urls = stream_handler.archive_handler.detect_manifest_urls()
         return {"manifests": candidate_urls}
 
     @app.get("/stream.mpd")
@@ -162,7 +173,7 @@ def create_app(har_file_path: str, mode: str = "time") -> FastAPI:
     @app.get("/{path:path}")
     async def handle_stream_request(request: Request, path: str):
         """Handle any stream request."""
-        return await stream_handler.handle_request(request)
+        return await stream_handler.handle_generic_request(request)
 
     return app
 
@@ -185,7 +196,7 @@ def run_server(
     # Import from our centralized logging module
     from ..utils.logging import setup_custom_levels
 
-    # Ensure custom levels are set up (should already be from CLI)
+    # Ensure custom levels are set up (should already be if using the CLI)
     setup_custom_levels()
 
     # Configure uvicorn's logger to use loguru
@@ -237,15 +248,17 @@ def run_server(
     if not os.path.exists(har_file_path):
         raise FileNotFoundError(f"HAR file not found: {har_file_path}")
 
-    # Print some information
+    # Create the StreamHandler only once and reuse it
     logger.debug(f"Loading HAR file: {har_file_path}")
-    logger.info(f"Replay mode: {mode}")
+    stream_handler = StreamHandler(har_file_path)
 
-    # Create the app
-    app = create_app(har_file_path, mode)
+    logger.info(f"Replay mode set to: {mode}")
+    stream_handler.set_replay_mode(mode)
 
-    # Detect stream type and print the appropriate URL
-    stream_info = StreamHandler(har_file_path).get_stream_info()
+    app = create_app(har_file_path, mode, stream_handler)
+
+    # Get stream info from the existing handler
+    stream_info = stream_handler.get_stream_info()
     logger.info(f"Original stream: {stream_info.get('manifest_url')}")
     logger.info(f"Manifest entries: {stream_info.get('manifest_count')}")
     if "dash" in stream_info["stream_type"]:

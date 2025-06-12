@@ -1,14 +1,14 @@
 from datetime import datetime
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional
 
 from fastapi import HTTPException, Request, Response
 from loguru import logger
 
-from abr_encore.core.models import HarEntry
+from abr_encore.core.exceptions import NoManifestEntriesFound, StreamEndReached
 
-from ..core.parser import HarParser
-from ..core.replay import ReplayMode, StreamReplay
 from ..utils.url_utils import get_path_from_url
+from .archive import HarHandler
+from .replay import StreamReplay
 
 
 class StreamHandler:
@@ -18,8 +18,8 @@ class StreamHandler:
         Args:
             har_path: Path to the HAR file
         """
-        self.har_parser = HarParser(har_path)
-        self.stream_replay = StreamReplay(self.har_parser)
+        self.archive_handler = HarHandler(har_path)
+        self.stream_replay = StreamReplay(self.archive_handler)
         self.har_path = har_path
         self.has_started = False
 
@@ -45,20 +45,22 @@ class StreamHandler:
         Returns:
             HTTP response with the manifest content
         """
-        # If this is the first call, initialize the stream
-        if not self.has_started:
-            # Initialize the stream
-            content, headers = self.stream_replay.get_initial_manifest()
-            self.has_started = True
-        else:
-            # Get the next manifest based on the current mode
-            request_time = datetime.now()
-            content, headers, status_code = self.stream_replay.get_next_manifest(
-                request_time
-            )
-
-        if not content:
-            raise HTTPException(status_code=404, detail="No manifest found in HAR file")
+        try:
+            # If this is the first call, initialize the stream
+            if not self.has_started:
+                # Initialize the stream
+                content, headers = self.stream_replay.get_initial_manifest()
+                self.has_started = True
+            else:
+                # Get the next manifest based on the current mode
+                request_time = datetime.now()
+                content, headers = self.stream_replay.get_next_manifest(request_time)
+        except StreamEndReached:
+            raise HTTPException(status_code=410, detail="Stream has ended")
+        except NoManifestEntriesFound:
+            raise HTTPException(status_code=404, detail="No manifest entries found")
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
 
         # Create response
         response = Response(content=content, headers=headers)
@@ -69,7 +71,7 @@ class StreamHandler:
         )
         return response
 
-    async def jump_to_entry_with_id(self, id: str) -> int:
+    async def move_cursor_to_entry_with_id(self, id: str) -> int:
         """Jump to an entry by its ID.
 
         Args:
@@ -84,7 +86,7 @@ class StreamHandler:
         self.stream_replay.set_cursor(index)
         return index
 
-    async def jump_to_entry_with_plus(self, plus: int) -> int:
+    async def move_cursor_forward(self, plus: int) -> int:
         """Jump to an entry a given number of entries forward.
 
         Args:
@@ -93,7 +95,7 @@ class StreamHandler:
         new_index = self.stream_replay.move_cursor_forward(plus)
         return new_index
 
-    async def jump_to_entry_with_index(self, index: int) -> int:
+    async def move_cursor_to_index(self, index: int) -> int:
         """Jump to an entry by its index.
 
         Args:
@@ -102,15 +104,16 @@ class StreamHandler:
         Returns:
             The index jumped to
         """
-        if index < 0 or index >= len(self.har_parser.entries):
+        if index < 0 or index >= len(self.archive_handler.entries):
             raise HTTPException(
                 status_code=404,
-                detail=f"Entry index {index} out of range, this archive has {len(self.har_parser.entries)} entries",
+                detail=f"Entry index {index} out of range, this archive has {len(self.archive_handler.entries)} entries",
             )
         self.stream_replay.set_cursor(index)
         return index
 
-    async def jump_to_entry_with_time(self, time_str: str) -> int:
+    # TODO - move the logic to the HarHandler class
+    async def move_cursor_to_time(self, time_str: str) -> int:
         """Jump to an entry closest to the specified datetime.
 
         Args:
@@ -158,7 +161,7 @@ class StreamHandler:
                         # For time-only strings, we'll search for the time regardless of date
                         # Find all entries with matching time components
                         matching_entries = []
-                        for entry in self.har_parser.entries:
+                        for entry in self.archive_handler.entries:
                             entry_time = entry.startedDateTime
                             # Check with millisecond precision if provided
                             if millisecond > 0:
@@ -203,7 +206,7 @@ class StreamHandler:
                             hour * 3600 + minute * 60 + second
                         ) * 1000 + millisecond
 
-                        for entry in self.har_parser.entries:
+                        for entry in self.archive_handler.entries:
                             entry_time = entry.startedDateTime
                             entry_ms = entry_time.microsecond // 1000
                             entry_time_ms = (
@@ -242,7 +245,7 @@ class StreamHandler:
             closest_entry = None
             min_time_diff = float("inf")
 
-            for entry in self.har_parser.entries:
+            for entry in self.archive_handler.entries:
                 time_diff = abs(
                     (entry.startedDateTime - target_datetime).total_seconds()
                 )
@@ -271,7 +274,8 @@ class StreamHandler:
                 detail="Invalid datetime format. Expected ISO8601 (YYYY-MM-DDThh:mm:ss.sssZ), RFC 2822 (e.g., 'Tue, 08 Apr 2025 18:52:05 GMT'), or simple time (HH:MM:SS[.ms])",
             )
 
-    async def handle_request(self, request: Request) -> Response:
+    # TODO - This seems to replicate quite a lot of the logic of the others
+    async def handle_generic_request(self, request: Request) -> Response:
         """Handle an incoming request.
 
         Args:
@@ -289,7 +293,7 @@ class StreamHandler:
 
         # Check if there's an entry with a matching path
         matching_entry = None
-        for entry in self.har_parser.entries:
+        for entry in self.archive_handler.entries:
             entry_path = get_path_from_url(entry.request.url)
             if entry_path == request_path:
                 matching_entry = entry
@@ -324,28 +328,26 @@ class StreamHandler:
         Returns:
             Dictionary with stream information
         """
-        stream_type = "hls" if self.har_parser.stream_type.is_hls else "dash"
-
         # Get counts
-        manifest_entries = self.har_parser.get_manifest_entries()
-        segment_entries = self.har_parser.get_segment_entries()
+        manifest_entries = self.archive_handler.get_tracked_manifest_entries()
+        segment_entries = self.archive_handler.get_segment_entries()
 
         return {
             "file_path": self.har_path,
-            "stream_type": stream_type,
-            "manifest_url": self.har_parser.stream_type.manifest_url,
-            "entries_count": len(self.har_parser.entries),
+            "stream_type": self.archive_handler.get_stream_type(),
+            "manifest_url": self.archive_handler.manifest_url_tracked,
+            "entries_count": len(self.archive_handler.entries),
             "manifest_count": len(manifest_entries),
             "segment_count": len(segment_entries),
         }
 
+    # TODO - too much overlap with get_stream_info. This should just be tracking the cursor
     def get_stream_status(self) -> Dict[str, Any]:
         """Get the current status of the stream replay.
 
         Returns:
             Dictionary with stream status
         """
-        stream_type = "hls" if self.har_parser.stream_type.is_hls else "dash"
         current_manifest_url = None
 
         if self.stream_replay.manifest_entries and self.stream_replay.cursor < len(
@@ -357,16 +359,17 @@ class StreamHandler:
 
         return {
             "har_file": self.har_path,
-            "stream_type": stream_type,
+            "stream_type": self.archive_handler.get_stream_type(),
             "mode": self.stream_replay.mode,
             "current_manifest": current_manifest_url,
-            "started_at": self.stream_replay.start_time.isoformat()
-            if self.stream_replay.start_time
+            "started_at": self.stream_replay.replay_start_time.isoformat()
+            if self.stream_replay.replay_start_time
             else None,
             "is_active": self.has_started,
             "manifest_index": self.stream_replay.cursor,
         }
 
+    # TODO - move the logic to the HarHandler class
     def find_entry_index_by_id(self, id: str) -> Optional[int]:
         """Find an entry by its ID.
 
@@ -376,7 +379,7 @@ class StreamHandler:
         return next(
             (
                 index
-                for index, entry in enumerate(self.har_parser.entries)
+                for index, entry in enumerate(self.archive_handler.entries)
                 if entry.id == id
             ),
             None,
