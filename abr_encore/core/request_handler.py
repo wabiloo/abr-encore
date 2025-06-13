@@ -141,16 +141,7 @@ class RequestHandler:
                         detail="Invalid datetime format. Expected ISO8601, RFC 2822, or simple time (HH:MM:SS[.ms])",
                     )
 
-        # Use ManifestStream to find the closest entry
-        manifest_stream = self.stream_replay.manifest_stream
-        found_entry = manifest_stream.find_entry_by_time(target_datetime)
-        if not found_entry:
-            raise HTTPException(
-                status_code=404, detail="No manifest entry found at specified time"
-            )
-        index = manifest_stream.entries.index(found_entry)
-        self.stream_replay.set_cursor(index)
-        return index
+        return self.stream_replay.move_cursor_to_time(target_datetime)
 
     # === Request handling ===
 
@@ -208,6 +199,7 @@ class RequestHandler:
                 request_time = datetime.now(timezone.utc)
                 content, headers = self.stream_replay.get_next_manifest(request_time)
         except StreamEndReached:
+            logger.error("Request for manifest after stream has ended")
             raise HTTPException(status_code=410, detail="Stream has ended")
         except NoManifestEntriesFound:
             raise HTTPException(status_code=404, detail="No manifest entries found")

@@ -12,3 +12,11 @@ class StreamEndReached(Exception):
     def __init__(self, message: str = "End of stream reached"):
         self.message = message
         super().__init__(self.message)
+
+
+class NoMatchingManifestEntryFound(Exception):
+    """Exception raised when no matching manifest entry is found."""
+
+    def __init__(self, message: str = "No matching manifest entry found"):
+        self.message = message
+        super().__init__(self.message)

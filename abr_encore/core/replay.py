@@ -5,7 +5,11 @@ from typing import Dict, Optional, Tuple
 from loguru import logger
 from trace_shrink import ArchiveReader, ManifestStream, TraceEntry
 
-from abr_encore.core.exceptions import NoManifestEntriesFound, StreamEndReached
+from abr_encore.core.exceptions import (
+    NoManifestEntriesFound,
+    NoMatchingManifestEntryFound,
+    StreamEndReached,
+)
 
 from ..utils.url_utils import get_path_from_url
 
@@ -47,7 +51,7 @@ class StreamReplay:
         else:
             raise ValueError(f"Invalid mode: {mode}. Must be 'next' or 'time'")
 
-    def set_cursor(self, index: int) -> None:
+    def set_cursor(self, index: int) -> int:
         """Set the cursor to a specific index.
 
         Args:
@@ -56,7 +60,19 @@ class StreamReplay:
         self.cursor = index
         logger.debug(f"Cursor set to index {index}")
 
-    def move_cursor_forward(self, delta: int) -> int:
+        # reset the replay start time to take into account the jump, as if
+        # the stream had started and been played at the original pace
+        first_entry = self.manifest_stream[0]
+        this_entry = self.manifest_stream[self.cursor]
+        stream_time_delta = (
+            this_entry.timeline.request_start - first_entry.timeline.request_start
+        )
+        self.replay_start_time = datetime.now(tz=timezone.utc) - stream_time_delta
+        logger.debug(f"Reset replay start time to {self.replay_start_time}")
+
+        return self.cursor
+
+    def move_cursor_forward(self, by: int) -> int:
         """Move the cursor forward by a given number of entries.
 
         Args:
@@ -65,11 +81,28 @@ class StreamReplay:
         Returns:
             The new index
         """
-        self.cursor += delta
-        return self.cursor
+        return self.set_cursor(self.cursor + by)
 
-    def _get_manifest_content(
-        self, index: int
+    def move_cursor_to_time(self, target_datetime: datetime) -> int:
+        """Move the cursor to the closest entry to the given time.
+
+        Args:
+            target_datetime: The target datetime
+
+        Returns:
+            The new index
+        """
+
+        found_entry = self.manifest_stream.find_entry_by_time(
+            target_datetime, tolerance=0, position="nearest"
+        )
+        if not found_entry:
+            raise NoMatchingManifestEntryFound()
+        index = self.manifest_stream.entries.index(found_entry)
+        return self.set_cursor(index)
+
+    def get_manifest_at_cursor(
+        self,
     ) -> Tuple[Optional[str], Dict[str, str], int]:
         """Get manifest content and headers for a specific index.
 
@@ -79,18 +112,17 @@ class StreamReplay:
         Returns:
             Tuple of (content, headers, status_code)
         """
-        entry = self.manifest_stream[index]
-        content = entry.response.body.text if entry.response.body else None
+        entry = self.manifest_stream[self.cursor]
         headers = self._extract_headers(entry)
 
         # Add debug headers
-        headers["X-Encore-Manifest-Index"] = str(index)
+        headers["X-Encore-Manifest-Index"] = str(self.cursor)
         headers["X-Encore-ID"] = entry.id
         headers["X-Encore-Original-Time"] = entry.timeline.request_start.isoformat()
 
         original_status = entry.response.status_code
 
-        return content, headers, original_status
+        return entry.content, headers, original_status
 
     def get_initial_manifest(self) -> Tuple[Optional[str], Dict[str, str]]:
         """Get the initial manifest content and its headers.
@@ -107,47 +139,8 @@ class StreamReplay:
         self.has_started = True
 
         # Get content and headers from the first manifest entry
-        content, headers, _ = self._get_manifest_content(self.cursor)
+        content, headers, _ = self.get_manifest_at_cursor()
         return content, headers
-
-    def get_next_response(
-        self, request_url: str, request_time: datetime
-    ) -> Tuple[Optional[str], Dict[str, str], int]:
-        """Get the next response based on the current mode.
-
-        Args:
-            request_url: The URL of the current request
-            request_time: The time of the current request
-
-        Returns:
-            Tuple of (content, headers, status_code)
-        """
-        entry: Optional[TraceEntry] = None
-
-        # Check if this is a manifest request
-        is_manifest = self._is_manifest_url(request_url)
-
-        if is_manifest:
-            content, headers = self.get_next_manifest(request_time)
-            return content, headers, 200
-
-        # For non-manifest requests, find a direct match
-        entry = next(
-            (e for e in self.archive_reader.entries if e.request.url == request_url),
-            None,
-        )
-        if not entry:
-            return None, {}, 404
-
-        # Get content and headers
-        content = entry.response.body.text if entry.response.body else None
-        headers = self._extract_headers(entry)
-
-        # Add tracking headers
-        headers["X-Encore-ID"] = entry.id
-        headers["X-Encore-Original-Time"] = entry.timeline.request_start.isoformat()
-
-        return content, headers, 200
 
     def get_next_manifest(
         self, request_time: datetime
@@ -169,6 +162,7 @@ class StreamReplay:
                 raise StreamEndReached()
             # Move to the next manifest
             next_index = self.cursor + 1
+
         elif self.mode == ReplayMode.TIME:
             # Find the next manifest based on time delta
             delta_since_first_request_ms = (
@@ -200,30 +194,9 @@ class StreamReplay:
         # Update the current index
         self.cursor = next_index
 
-        # Get content and headers using the helper method
-        content, headers, _ = self._get_manifest_content(next_index)
+        # Then return the manifest at the new cursor
+        content, headers, _ = self.get_manifest_at_cursor()
         return content, headers
-
-
-    def _is_manifest_url(self, url: str) -> bool:
-        """Check if the URL is for a manifest file."""
-        path = get_path_from_url(url)
-        return (
-            path.endswith(".m3u8")
-            or path.endswith(".mpd")
-            or self._get_content_type_from_url(url)
-            in [
-                "application/x-mpegurl",
-                "application/vnd.apple.mpegurl",
-                "application/dash+xml",
-            ]
-        )
-
-    def _get_content_type_from_url(self, url: str) -> Optional[str]:
-        """Guess the content type from the URL."""
-        path = get_path_from_url(url)
-        content_type, _ = mimetypes.guess_type(path)
-        return content_type
 
     def _extract_headers(self, entry: TraceEntry) -> Dict[str, str]:
         """Extract response headers from the entry."""
