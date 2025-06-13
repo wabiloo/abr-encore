@@ -2,7 +2,9 @@ import os
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import RedirectResponse
 from loguru import logger
+from trace_shrink.formats import Format
 
 from ..core.request_handler import RequestHandler
 from ..utils.url_utils import download_file
@@ -12,14 +14,14 @@ from .models import ReplayModeEnum, StreamStatus, TraceFileInfo
 def create_app(
     trace_file_path: str,
     mode: str = "time",
-    stream_handler: RequestHandler | None = None,
+    request_handler: RequestHandler | None = None,
 ) -> FastAPI:
     """Create the FastAPI application with pre-initialized handler.
 
     Args:
         trace_file_path: Path to the trace file (HAR or Proyxman, as supported by trace-shrink)
         mode: Replay mode (time or next)
-        stream_handler: Existing stream handler
+        request_handler: Existing stream handler
 
     Returns:
         FastAPI application
@@ -32,10 +34,10 @@ def create_app(
     )
 
     # Initialize the stream handler
-    if stream_handler is None:
+    if request_handler is None:
         try:
-            stream_handler = RequestHandler(trace_file_path)
-            stream_handler.set_replay_mode(mode)
+            request_handler = RequestHandler(trace_file_path)
+            request_handler.set_replay_mode(mode)
         except Exception as e:
             # This will be shown at startup
             print(f"Error initializing stream handler: {str(e)}")
@@ -51,23 +53,23 @@ def create_app(
     @app.get("/api/info", response_model=TraceFileInfo)
     async def get_stream_info():
         """Get information about the loaded stream."""
-        return stream_handler.get_stream_info()
+        return request_handler.get_stream_info()
 
     @app.get("/api/status", response_model=StreamStatus)
     async def get_stream_status():
         """Get the current status of the stream replay."""
-        return stream_handler.get_stream_status()
+        return request_handler.get_stream_status()
 
     @app.post("/api/mode/{mode}")
     async def set_replay_mode(mode: ReplayModeEnum):
         """Set the replay mode."""
-        stream_handler.set_replay_mode(mode)
+        request_handler.set_replay_mode(mode)
         return {"mode": mode, "status": "mode updated"}
 
     @app.post("/api/restart")
     async def restart_stream():
         """Reset the stream to its initial state."""
-        stream_handler.restart()
+        request_handler.restart()
         return {"status": "Stream restarted"}
 
     @app.post("/api/goto")
@@ -89,18 +91,18 @@ def create_app(
                  - Simple time format (e.g., "18:52:05" or "18:52:05.671") - finds entry with closest time regardless of date, in UTC
         """
         if id is not None:
-            result_index = await stream_handler.move_cursor_to_entry_with_id(id)
+            result_index = await request_handler.move_cursor_to_entry_with_id(id)
             return {
                 "status": f"Stream jumped to entry with ID {id} (index {result_index})"
             }
         elif plus is not None:
-            result_index = await stream_handler.move_cursor_forward(plus)
+            result_index = await request_handler.move_cursor_forward(plus)
             return {"status": f"Stream jumped to index {result_index}"}
         elif index is not None:
-            result_index = await stream_handler.move_cursor_to_index(index)
+            result_index = await request_handler.move_cursor_to_index(index)
             return {"status": f"Stream jumped to index {result_index}"}
         elif time is not None:
-            result_index = await stream_handler.move_cursor_to_time(time)
+            result_index = await request_handler.move_cursor_to_time(time)
             return {
                 "status": f"Stream jumped to time {time} UTC (index {result_index})"
             }
@@ -124,13 +126,13 @@ def create_app(
 
             # Create a new stream handler with the downloaded file
             new_handler = RequestHandler(file_path)
-            new_handler.set_replay_mode(stream_handler.stream_replay.mode)
+            new_handler.set_replay_mode(request_handler.stream_replay.mode)
 
             # Replace the old handler with the new one
-            stream_handler = new_handler
+            request_handler = new_handler
 
             # Restart the stream
-            stream_handler.restart()
+            request_handler.restart()
 
             return {
                 "status": "success",
@@ -145,37 +147,38 @@ def create_app(
     @app.get("/api/manifests")
     async def get_manifest_urls():
         """Get all unique manifest URLs."""
-        candidate_urls = stream_handler.archive_reader.get_abr_manifest_urls()
+        candidate_urls = request_handler.archive_reader.get_abr_manifest_urls()
         return {"manifests": [str(url.url) for url in candidate_urls]}
 
     @app.get("/stream.mpd")
     async def get_dash_manifest():
         """Get the next DASH manifest."""
         # Validate that this is a DASH stream
-        stream_info = stream_handler.get_stream_info()
-        if "dash" not in stream_info["stream_type"]:
+        if request_handler.stream_replay.manifest_stream.format != Format.DASH:
             raise HTTPException(
                 status_code=400,
                 detail="This HAR file does not contain a DASH stream",
             )
-        return await stream_handler.get_next_manifest()
+
+        # return a redirection to the path
+        return RedirectResponse(url=request_handler.stream_replay.manifest_stream.get_original_path())
 
     @app.get("/stream.m3u8")
     async def get_hls_manifest():
         """Get the next HLS manifest."""
         # Validate that this is an HLS stream
-        stream_info = stream_handler.get_stream_info()
-        if "hls" not in stream_info["stream_type"]:
+        if request_handler.stream_replay.manifest_stream.format != Format.HLS:
             raise HTTPException(
                 status_code=400,
                 detail="This HAR file does not contain an HLS stream",
             )
-        return await stream_handler.get_next_manifest()
+        # return a redirection to the path
+        return RedirectResponse(url=request_handler.stream_replay.manifest_stream.get_original_path())
 
     @app.get("/{path:path}")
     async def handle_stream_request(request: Request, path: str):
         """Handle any stream request."""
-        return await stream_handler.handle_generic_request(request)
+        return await request_handler.handle_generic_request(request)
 
     return app
 
@@ -252,15 +255,15 @@ def run_server(
 
     # Create the RequestHandler only once and reuse it
     logger.debug(f"Loading HAR file: {har_file_path}")
-    stream_handler = RequestHandler(har_file_path)
+    request_handler = RequestHandler(har_file_path)
 
     logger.info(f"Replay mode set to: {mode}")
-    stream_handler.set_replay_mode(mode)
+    request_handler.set_replay_mode(mode)
 
-    app = create_app(har_file_path, mode, stream_handler)
+    app = create_app(har_file_path, mode, request_handler)
 
     # Get stream info from the existing handler
-    stream_info = stream_handler.get_stream_info()
+    stream_info = request_handler.get_stream_info()
     logger.info(f"Original stream: {stream_info.get('manifest_url')}")
     logger.info(f"Manifest entries: {stream_info.get('manifest_count')}")
     if "dash" in stream_info["stream_type"]:

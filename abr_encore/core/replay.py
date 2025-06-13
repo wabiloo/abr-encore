@@ -28,11 +28,13 @@ class StreamReplay:
         self.cursor = 0  # tracks the index of the current tracked manifest entry
         self.replay_start_time: Optional[datetime] = None
         self.mode = ReplayMode.TIME
+        self.has_started = False
 
     def reset(self):
         """Reset the stream state."""
         self.replay_start_time = datetime.now(tz=timezone.utc)
         self.cursor = 0
+        self.has_started = False
 
     def set_mode(self, mode: str) -> None:
         """Set the replay mode.
@@ -102,9 +104,50 @@ class StreamReplay:
         # Set the start time
         self.reset()
 
+        self.has_started = True
+
         # Get content and headers from the first manifest entry
         content, headers, _ = self._get_manifest_content(self.cursor)
         return content, headers
+
+    def get_next_response(
+        self, request_url: str, request_time: datetime
+    ) -> Tuple[Optional[str], Dict[str, str], int]:
+        """Get the next response based on the current mode.
+
+        Args:
+            request_url: The URL of the current request
+            request_time: The time of the current request
+
+        Returns:
+            Tuple of (content, headers, status_code)
+        """
+        entry: Optional[TraceEntry] = None
+
+        # Check if this is a manifest request
+        is_manifest = self._is_manifest_url(request_url)
+
+        if is_manifest:
+            content, headers = self.get_next_manifest(request_time)
+            return content, headers, 200
+
+        # For non-manifest requests, find a direct match
+        entry = next(
+            (e for e in self.archive_reader.entries if e.request.url == request_url),
+            None,
+        )
+        if not entry:
+            return None, {}, 404
+
+        # Get content and headers
+        content = entry.response.body.text if entry.response.body else None
+        headers = self._extract_headers(entry)
+
+        # Add tracking headers
+        headers["X-Encore-ID"] = entry.id
+        headers["X-Encore-Original-Time"] = entry.timeline.request_start.isoformat()
+
+        return content, headers, 200
 
     def get_next_manifest(
         self, request_time: datetime
@@ -161,44 +204,6 @@ class StreamReplay:
         content, headers, _ = self._get_manifest_content(next_index)
         return content, headers
 
-    def get_next_response(
-        self, request_url: str, request_time: datetime
-    ) -> Tuple[Optional[str], Dict[str, str], int]:
-        """Get the next response based on the current mode.
-
-        Args:
-            request_url: The URL of the current request
-            request_time: The time of the current request
-
-        Returns:
-            Tuple of (content, headers, status_code)
-        """
-        entry: Optional[TraceEntry] = None
-
-        # Check if this is a manifest request
-        is_manifest = self._is_manifest_url(request_url)
-
-        if is_manifest:
-            content, headers = self.get_next_manifest(request_time)
-            return content, headers, 200
-
-        # For non-manifest requests, find a direct match
-        entry = next(
-            (e for e in self.archive_reader.entries if e.request.url == request_url),
-            None,
-        )
-        if not entry:
-            return None, {}, 404
-
-        # Get content and headers
-        content = entry.response.body.text if entry.response.body else None
-        headers = self._extract_headers(entry)
-
-        # Add tracking headers
-        headers["X-Encore-ID"] = entry.id
-        headers["X-Encore-Original-Time"] = entry.timeline.request_start.isoformat()
-
-        return content, headers, 200
 
     def _is_manifest_url(self, url: str) -> bool:
         """Check if the URL is for a manifest file."""

@@ -4,10 +4,12 @@ from typing import Dict, Optional
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import aiohttp
+import starlette
+import yarl
 from fastapi import HTTPException
 
 
-def get_path_from_url(url: str) -> str:
+def get_path_from_url(url: str | yarl.URL | starlette.datastructures.URL) -> str:
     """Extract the path from a URL.
 
     Args:
@@ -16,8 +18,10 @@ def get_path_from_url(url: str) -> str:
     Returns:
         The path component of the URL
     """
-    parsed = urlparse(url)
-    return parsed.path
+    if isinstance(url, yarl.URL) or isinstance(url, starlette.datastructures.URL):
+        return url.path
+    else:
+        return urlparse(url).path
 
 
 def get_query_params(url: str) -> Dict[str, str]:

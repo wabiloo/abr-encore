@@ -20,7 +20,7 @@ A tool to replay HLS or DASH streams from archive/trace files. It can be used to
 The project is structured into several key components:
 
 - `StreamReplay`: Core replay engine that manages manifest timing and selection
-- `RequestHandler`: HTTP layer that bridges between FastAPI and the replay engine
+- `RequestHandler`: Layer that bridges between FastAPI and the replay engine
 
 It also relies on the `trace-shrink` library to parse the archive file and extract the stream information from it.
 

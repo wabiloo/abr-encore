@@ -1,17 +1,20 @@
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+import yarl
 from fastapi import HTTPException, Request, Response
 from loguru import logger
 from trace_shrink import ArchiveReader, TraceEntry, open_archive
+from trace_shrink.formats import MimeType
 
 from abr_encore.core.exceptions import NoManifestEntriesFound, StreamEndReached
 
-from ..utils.url_utils import get_path_from_url
 from .replay import StreamReplay
 
 
 class RequestHandler:
+    """Layer that bridges between FastAPI and the replay engine."""
+
     def __init__(self, trace_file_path: str):
         """Initialize the stream handler.
 
@@ -27,7 +30,6 @@ class RequestHandler:
         self.manifest_url = str(manifest_urls[0].url)
         self.stream_replay = StreamReplay(self.archive_reader, self.manifest_url)
         self.trace_file_path = trace_file_path
-        self.has_started = False
 
     def set_replay_mode(self, mode: str) -> None:
         """Set the replay mode.
@@ -43,39 +45,8 @@ class RequestHandler:
     def restart(self) -> None:
         """Reset the stream to its initial state."""
         self.stream_replay.reset()
-        self.has_started = False
 
-    async def get_next_manifest(self) -> Response:
-        """Get the next manifest as a response.
-
-        Returns:
-            HTTP response with the manifest content
-        """
-        try:
-            # If this is the first call, initialize the stream
-            if not self.has_started:
-                # Initialize the stream
-                content, headers = self.stream_replay.get_initial_manifest()
-                self.has_started = True
-            else:
-                # Get the next manifest based on the current mode
-                request_time = datetime.now(timezone.utc)
-                content, headers = self.stream_replay.get_next_manifest(request_time)
-        except StreamEndReached:
-            raise HTTPException(status_code=410, detail="Stream has ended")
-        except NoManifestEntriesFound:
-            raise HTTPException(status_code=404, detail="No manifest entries found")
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
-
-        # Create response
-        response = Response(content=content, headers=headers)
-
-        # Log the manifest index
-        logger.info(
-            f"Returned manifest index {headers['X-Encore-Manifest-Index']}: id={headers['X-Encore-ID']} | time={headers['X-Encore-Original-Time']}"
-        )
-        return response
+    # === Manual cursor movements ===
 
     async def move_cursor_to_entry_with_id(self, id: str) -> int:
         """Jump to an entry by its ID.
@@ -181,6 +152,8 @@ class RequestHandler:
         self.stream_replay.set_cursor(index)
         return index
 
+    # === Request handling ===
+
     # TODO - This seems to replicate quite a lot of the logic of the others
     async def handle_generic_request(self, request: Request) -> Response:
         """Handle an incoming request.
@@ -191,43 +164,66 @@ class RequestHandler:
         Returns:
             HTTP response
         """
-        # We need to reconstruct the URL to find in the HAR file
+        # TODO - We need to reconstruct the URL to find in the HAR file
         # This is because we're getting requests like http://localhost:8000/some/path
         # but the HAR file has URLs like https://original.site.com/some/path
+        # TODO - handle relative URLs to manifest (eg /stream.mpd) when the original URL was longer
 
         # Get the full request path
-        request_path = get_path_from_url(str(request.url))
+        request_path = request.url.path
 
-        # Check if there's an entry with a matching path
-        matching_entry = None
-        for entry in self.archive_reader.entries:
-            entry_path = get_path_from_url(entry.request.url)
-            if entry_path == request_path:
-                matching_entry = entry
-                break
+        # First we check if the path is the same as the manifest path
+        if request_path == self.stream_replay.manifest_stream.get_original_path():
+            return await self.get_next_manifest()
 
-        if matching_entry:
-            request_url = matching_entry.request.url
-        else:
-            # If no matching path, use the full URL (will likely 404)
-            request_url = str(request.url)
-
-        request_time = datetime.now(timezone.utc)
-
-        # Get the next response
-        content, headers, status_code = self.stream_replay.get_next_response(
-            request_url, request_time
-        )
-
-        if not content:
-            raise HTTPException(
-                status_code=404,
-                detail=f"No matching entry found for path: {request_path}",
+        # otherwise we check if there are any entries with a matching path
+        matching_entries = self.archive_reader.get_entries_by_path(request_path)
+        if matching_entries:
+            # return the first entry
+            entry = matching_entries[0]
+            return Response(
+                content=entry.content,
+                headers=entry.response.headers,
+                status_code=entry.response.status_code,
             )
 
+        raise HTTPException(
+            status_code=404,
+            detail=f"No matching entry found for path: {request_path}",
+        )
+
+    async def get_next_manifest(self) -> Response:
+        """Get the next manifest as a response.
+
+        Returns:
+            HTTP response with the manifest content
+        """
+        try:
+            # If this is the first call, initialize the stream
+            if not self.stream_replay.has_started:
+                # Initialize the stream
+                content, headers = self.stream_replay.get_initial_manifest()
+            else:
+                # Get the next manifest based on the current mode
+                request_time = datetime.now(timezone.utc)
+                content, headers = self.stream_replay.get_next_manifest(request_time)
+        except StreamEndReached:
+            raise HTTPException(status_code=410, detail="Stream has ended")
+        except NoManifestEntriesFound:
+            raise HTTPException(status_code=404, detail="No manifest entries found")
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
+
         # Create response
-        response = Response(content=content, headers=headers, status_code=status_code)
+        response = Response(content=content, headers=headers)
+
+        # Log the manifest index
+        logger.info(
+            f"Returned manifest index {headers['X-Encore-Manifest-Index']}: id={headers['X-Encore-ID']} | time={headers['X-Encore-Original-Time']}"
+        )
         return response
+
+    # === Stream info ===
 
     def get_stream_info(self) -> Dict[str, Any]:
         """Get information about the stream.
@@ -268,10 +264,12 @@ class RequestHandler:
             "stream_type": self.archive_reader.get_stream_type(),
             "mode": self.stream_replay.mode,
             "current_manifest": current_manifest_url,
-            "started_at": self.stream_replay.replay_start_time.isoformat()
-            if self.stream_replay.replay_start_time
-            else None,
-            "is_active": self.has_started,
+            "started_at": (
+                self.stream_replay.replay_start_time.isoformat()
+                if self.stream_replay.replay_start_time
+                else None
+            ),
+            "is_active": self.stream_replay.has_started,
             "manifest_index": self.stream_replay.cursor,
         }
 
