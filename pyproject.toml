@@ -33,6 +33,9 @@ trace-shrink = { path = "../trace-shrink", editable = true }
 [dependency-groups]
 dev = [
     "httpx>=0.28.1",
+    "mkdocs>=1.6.1",
+    "mkdocs-material>=9.6.14",
+    "pymdown-extensions>=10.15",
     "pytest>=8.3.5",
     "pytest-asyncio>=1.0.0",
 ]

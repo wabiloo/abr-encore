@@ -1,41 +1,61 @@
 # ABR Encore (une fois)
 
-_ Mesdames, messieurs, à votre demande répétée…
+*Mesdames, messieurs, à votre demande répétée…*
 
-A tool to replay HLS or DASH streams from archive/trace files. It can be used to replay streaming media content that was captured in a HAR file (HTTP Archive)  using browser tools like Chrome DevTools or Fiddler, or in a Proxyman log file.
+A tool to replay HLS or DASH streams from archive/trace files. 
+
+Its main purpose is to simulate live streams from media content that was captured in trace files such as HAR files (HTTP Archive - using browser tools like Chrome DevTools or Fiddler), or Proxyman log files.
 
 ## Features
 
-- Automatically detects HLS (.m3u8) or DASH (.mpd) streams in archive/trace files
-- Two replay modes:
-  - `time`: Replays the stream according to the original timeline (each request is evaluated against the original timeline)
+### Core Web Service
+- **Multiple format support**: HAR files, Proxyman logs, and other formats supported by the `trace-shrink` library
+- **Automatic stream detection**: Automatically detects HLS (.m3u8) or DASH (.mpd) streams in trace files
+- **Two replay modes**:
+  - `time`: Replays the stream according to the original timeline (respects original timing)
   - `next`: Returns each manifest in sequence without time constraints
-- Preserves original response headers
-- Standardized streaming endpoints (`/stream.mpd` and `/stream.m3u8`)
-- Stream restart capability
-- Stream status monitoring
+- **Standardized endpoints**: `/stream.mpd` and `/stream.m3u8` for easy player integration
+- **Original response preservation**: Maintains original headers and response codes
+- **Debug support**: Detailed logging and debug modes
 
-## Architecture
+### REST API
+- **Stream information**: Get details about loaded streams, entry counts, and manifest URLs
+- **Stream control**: Change replay modes, restart streams, and monitor status
+- **Navigation**: Jump to specific entries by index, ID, or timestamp
+- **Remote loading**: Load new trace files from URLs during runtime
+- **Real-time status**: Monitor current playback position and stream state
 
-The project is structured into several key components:
+### CLI Interface
+- **Server management**: Start, stop, and monitor server instances
+- **Stream navigation**: Advanced goto commands with multiple targeting options
+- **Live monitoring**: Real-time log tailing and status checking
+- **Batch operations**: Manage multiple streams and configurations
+- **Debug tools**: Enhanced logging and troubleshooting capabilities
 
-- `StreamReplay`: Core replay engine that manages manifest timing and selection
-- `RequestHandler`: Layer that bridges between FastAPI and the replay engine
-
-It also relies on the `trace-shrink` library to parse the archive file and extract the stream information from it.
-
-## Requirements
-
-- Python 3.11+
-- FastAPI
-- Uvicorn
+The tool relies on the `trace-shrink` library to parse archive files and extract streaming information.
 
 ## Installation
 
+### Using uv (recommended)
+
 ```bash
 # Clone the repository
-git clone https://github.com/your-username/har-replay.git
-cd har-replay
+git clone <wherever-you-are-getting-this-from>
+cd abr-encore
+
+# Install dependencies with uv
+uv sync
+
+# Install in development mode
+uv pip install -e .
+```
+
+### Using pip
+
+```bash
+# Clone the repository
+git clone https://github.com/your-username/abr-encore.git
+cd abr-encore
 
 # Install dependencies
 pip install -e .
@@ -43,132 +63,147 @@ pip install -e .
 
 ## Usage
 
-### Running the server
+ABR Encore provides two interfaces: a simple script mode and an advanced CLI.
 
-The ABR Encore tool is a CLI application that takes the path to a archive/trace file as an argument:
+
+### CLI (`encore` command)
+
+The simplest method to get started is to use the `encore` CLI interface.
+
+#### CLI commands (encore)
+
+- **`start`**: Start the stream replay server
+- **`stop`**: Stop the running server
+- **`status`**: Show current server status
+- **`info`**: Display stream information
+- **`url`**: Get the appropriate stream URL for your player
+- **`restart`**: Reset the stream to its initial state
+- **`mode`**: Change the replay mode
+- **`goto`**: Navigate to specific positions in the stream
+- **`manifests`**: List all available manifest URLs
+- **`logs tail`**: Follow server logs in real-time
+
+#### Examples
+
+```bash
+# Start the server
+encore start samples/telus-dash.har
+
+# Start with specific options
+encore start samples/telus-dash.har --port 8080 --mode next --debug
+
+# Get the stream URL
+encore url
+
+# Check server status
+encore status
+
+# Get stream information
+encore info
+
+# Stop the server
+encore stop
+
+# Restart the stream
+encore restart
+
+# Change replay mode
+encore mode --mode next
+
+# Jump to specific entries
+encore goto --index 10
+encore goto --time "18:52:05"
+encore goto --plus 5
+encore goto --next
+
+# View available manifests
+encore manifests
+
+# View logs
+encore logs tail
+```
+
+### Stream URLs
+
+Once the server is running, access the stream using:
+
+- **HLS**: `http://localhost:8050/stream.m3u8`
+- **DASH**: `http://localhost:8050/stream.mpd`
+
+Those will redirect you to the path that was used in the original stream. You can also use that path directly if you prefer.
+
+### With Python 
+
+If you don't want to use the CLI, you can use the `main.py` script.
+
+```
+positional arguments:
+  trace_file            Path to the trace file
+
+options:
+  -h, --help            Show this help message and exit
+  --port PORT           Port to run the server on (default: 8050)
+  --host HOST           Host to run the server on (default: 127.0.0.1)
+  --mode {time,next}    Replay mode: 'time' (respect original timing) or 'next' (sequential) (default: time)
+```
+
+#### Examples
 
 ```bash
 # Basic usage
 python main.py samples/telus-dash.har
 
 # Specify port and mode
-python main.py samples/telus-dash.har --port 8080 --mode next
+python main.py samples/telus-dash.har --port 8080 --mode next --host 0.0.0.0
 
 # Show help
 python main.py --help
 ```
 
-The server will start on http://localhost:8000 by default.
-
-### Command-line options
-
-```
-positional arguments:
-  trace_file            Path to the archive/trace file
-
-options:
-  -h, --help            Show this help message and exit
-  --port PORT           Port to run the server on (default: 8000)
-  --host HOST           Host to run the server on (default: 0.0.0.0)
-  --mode {time,next}    Replay mode: 'time' (respect original timing) or 'next' (sequential) (default: time)
-```
-
-### Stream URLs
-
-Once the server is running, you can access the stream using one of these URLs, depending on the stream type:
-
-- HLS: `http://localhost:8000/stream.m3u8`
-- DASH: `http://localhost:8000/stream.mpd`
-
-These endpoints automatically handle finding the first manifest on first access and finding subsequent manifests on additional requests.
-
 ### API Endpoints
 
-The server offers additional API endpoints for control and status:
+Whether using the CLI or the Python script, the server provides a comprehensive REST API to interact with the replay server.
 
-#### Get stream information
+#### Stream Information
+- `GET /api/info` - Get stream information (file path, type, entry counts)
+- `GET /api/status` - Get current replay status
+- `GET /api/manifests` - List all available manifest URLs
 
-```
-GET /api/info
-```
+#### Stream Control
+- `POST /api/mode/{mode}` - Set replay mode (`time` or `next`)
+- `POST /api/restart` - Reset stream to initial state
+- `POST /api/goto` - Jump to specific entry (supports `index`, `id`, `time`, `plus` parameters)
+- `POST /api/load` - Load a new trace file from URL
 
-Returns information about the loaded stream.
-
-#### Get stream status
-
-```
-GET /api/status
-```
-
-Returns the current status of the stream replay.
-
-#### Set replay mode
-
-You can change the replay mode after starting the server:
-
-```
-POST /api/mode/time
-```
-
-or
-
-```
-POST /api/mode/next
-```
-
-Sets the replay mode to either `time` or `next`.
-
-#### Restart the stream
-
-```
-POST /api/restart
-```
-
-Resets the stream to its initial state. The next request to `/stream.m3u8` or `/stream.mpd` will return the first manifest.
-
-## Example
-
-Using the included sample HAR file:
-
-1. Start the server:
+#### Examples
 
 ```bash
-python main.py samples/telus-dash.har --mode time
+# Jump to entry by index
+curl -X POST "http://localhost:8050/api/goto?index=10"
+
+# Jump by relative position
+curl -X POST "http://localhost:8050/api/goto?plus=5"
+
+# Jump to specific time (multiple formats supported)
+curl -X POST "http://localhost:8050/api/goto?time=18:52:05"
+curl -X POST "http://localhost:8050/api/goto?time=2023-01-01T12:00:00.000Z"
+
+# Load new file from URL
+curl -X POST "http://localhost:8050/api/load?url=https://example.com/trace.har"
 ```
 
-2. Start the stream by opening the URL in a player or browser. The correct URL will be shown in the server output based on stream type:
 
-```
-# For DASH streams
-http://localhost:8000/stream.mpd
+## Troubleshooting
 
-# For HLS streams
-http://localhost:8000/stream.m3u8
-```
+### Common Issues
 
-You can play this in a video player like VLC:
+1. **"No manifest URLs found"**: Ensure your trace file contains streaming requests
+2. **Server already running**: Use `encore stop` to stop the existing server
+3. **Time navigation fails**: Verify timestamp format (ISO8601, RFC 2822, or HH:MM:SS)
 
-```bash
-vlc http://localhost:8000/stream.mpd
-```
+### Log Files
 
-3. If you need to restart the stream:
-
-```bash
-curl -X POST http://localhost:8000/api/restart
-```
-
-## Development
-
-### Running tests
-
-```bash
-# Install development dependencies
-pip install -e ".[dev]"
-
-# Run tests
-pytest
-```
+Logs are stored in `~/.abr_encore/server_stdout.log`. Use `encore logs tail` to monitor in real-time.
 
 ## License
 
