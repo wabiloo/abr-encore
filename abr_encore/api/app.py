@@ -161,7 +161,9 @@ def create_app(
             )
 
         # return a redirection to the path
-        return RedirectResponse(url=request_handler.stream_replay.manifest_stream.get_original_path())
+        return RedirectResponse(
+            url=request_handler.stream_replay.manifest_stream.get_original_path()
+        )
 
     @app.get("/stream.m3u8")
     async def get_hls_manifest():
@@ -173,7 +175,9 @@ def create_app(
                 detail="This HAR file does not contain an HLS stream",
             )
         # return a redirection to the path
-        return RedirectResponse(url=request_handler.stream_replay.manifest_stream.get_original_path())
+        return RedirectResponse(
+            url=request_handler.stream_replay.manifest_stream.get_original_path()
+        )
 
     @app.get("/{path:path}")
     async def handle_stream_request(request: Request, path: str):
