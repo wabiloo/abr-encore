@@ -27,7 +27,20 @@ class RequestHandler:
         if not manifest_urls:
             raise ValueError("No manifest URLs found in trace file.")
         # TODO - check if multiple manifests are there, and if so, allow the user to select which one to use
-        self.manifest_url = str(manifest_urls[0].url)
+
+        # choose the one with the largest number of manifest entries
+        max_entries = 0
+        best_manifest_url = None
+        for i, manifest_url in enumerate(manifest_urls):
+            entries = self.archive_reader.get_entries_for_url(manifest_url.url)
+            entry_count = len(entries)
+            print(f"  Manifest {i}: {entry_count} entries")
+
+            if entry_count > max_entries:
+                max_entries = entry_count
+                best_manifest_url = manifest_url.url
+
+        self.manifest_url = str(best_manifest_url)
         self.stream_replay = StreamReplay(self.archive_reader, self.manifest_url)
         self.trace_file_path = trace_file_path
 
