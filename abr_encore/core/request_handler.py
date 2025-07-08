@@ -219,8 +219,12 @@ class RequestHandler:
         except Exception as e:
             raise HTTPException(status_code=500, detail=str(e))
 
+        # Remove Content-Encoding header since content is not compressed
+        headers_copy = dict(headers)
+        headers_copy.pop("Content-Encoding", None)
+
         # Create response
-        response = Response(content=content, headers=headers)
+        response = Response(content=content, headers=headers_copy)
 
         # Log the manifest index
         logger.info(
