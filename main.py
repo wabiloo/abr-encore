@@ -13,7 +13,7 @@ def main():
     )
     parser.add_argument("har_file", help="Path to the HAR file")
     parser.add_argument(
-        "--port", type=int, default=8000, help="Port to run the server on"
+        "--port", type=int, default=8050, help="Port to run the server on"
     )
     parser.add_argument("--host", default="127.0.0.1", help="Host to run the server on")
     parser.add_argument(

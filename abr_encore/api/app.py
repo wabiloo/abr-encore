@@ -184,7 +184,7 @@ def create_app(
 
 
 def run_server(
-    har_file_path: str, host: str = "0.0.0.0", port: int = 8000, mode: str = "time"
+    har_file_path: str, host: str = "0.0.0.0", port: int = 8050, mode: str = "time"
 ):
     """Run the server with the specified HAR file.
 
