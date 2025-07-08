@@ -68,13 +68,16 @@ class RequestHandler:
             id: The ID of the entry
 
         Returns:
-            The index jumped to
+            The manifest index jumped to
         """
-        index = self.find_entry_index_by_id(id)
-        if index is None:
-            raise HTTPException(status_code=404, detail=f"Entry with id {id} not found")
-        self.stream_replay.set_cursor(index)
-        return index
+        manifest_index = self.find_manifest_entry_index_by_id(id)
+        if manifest_index is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Entry with id {id} not found in manifest entries",
+            )
+        self.stream_replay.set_cursor(manifest_index)
+        return manifest_index
 
     async def move_cursor_forward(self, plus: int) -> int:
         """Jump to an entry a given number of entries forward.
@@ -86,13 +89,13 @@ class RequestHandler:
         return new_index
 
     async def move_cursor_to_index(self, index: int) -> int:
-        """Jump to an entry by its index.
+        """Jump to an entry by its archive index.
 
         Args:
-            index: The index of the entry
+            index: The index of the entry in the archive
 
         Returns:
-            The index jumped to
+            The manifest index jumped to
         """
         if index < 0 or index >= len(self.archive_reader.entries):
             raise HTTPException(
@@ -284,7 +287,7 @@ class RequestHandler:
 
     # TODO - move the logic to the HarHandler class
     def find_entry_index_by_id(self, id: str) -> Optional[int]:
-        """Find an entry by its ID.
+        """Find an entry by its ID in the entire archive.
 
         Args:
             id: The ID of the entry
@@ -295,5 +298,20 @@ class RequestHandler:
                 for index, entry in enumerate(self.archive_reader.entries)
                 if entry.id == id
             ),
+            None,
+        )
+
+    def find_manifest_entry_index_by_id(self, id: str) -> Optional[int]:
+        """Find an entry by its ID within the manifest entries.
+
+        Args:
+            id: The ID of the entry
+
+        Returns:
+            The index within the manifest entries, or None if not found
+        """
+        manifest_entries = self.stream_replay.manifest_stream.entries
+        return next(
+            (index for index, entry in enumerate(manifest_entries) if entry.id == id),
             None,
         )
